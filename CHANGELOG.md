@@ -13,6 +13,14 @@ It's a minor version because, before 1.0, a change to what a reader returns goes
 number. Code that compared it with a str (`event.error == "text"`), called str methods on it or
 concatenated it stops working; use `event.error.message` (or `str(event.error)`).
 
+The integration kit catches up with qube_rails 0.2.1 and its unreleased company-file change.
+Migrate before this version serves any traffic: Django `python manage.py migrate qubesync`
+(`0004_connection_type_and_company_file`); SQLAlchemy, autogenerate an Alembic revision and
+upgrade. It adds `qube_connections.connection_type`, `company_file_changed_at` and
+`company_file_revision`, `qube_runs.headline`, and `qube_quickbooks_records.stale_since`,
+`missing_since`, `review_since` and `review_name`, and every link read filters on them, so
+without the migration every sync fails.
+
 ### Changed
 
 - `WorkflowRunEvent.error` returns a `qubesync.webhooks.WorkflowRunError`, a frozen dataclass
@@ -28,6 +36,32 @@ concatenated it stops working; use `event.error.message` (or `str(event.error)`)
   QuickBooks before sending a write again; a query can be queued again (page a too-large one).
   `failed` never gets one of those. The hook keeps its name, and its default still calls
   `failed`.
+- Kit: a start QuBe Sync refuses as `realtime_required` (422) keeps its run, as state
+  `realtime_required` with `error` `{code, detail}`, rather than failing it, and still raises
+  `RealtimeRequired`. It isn't ended: its sync status is `failed`, the run status shows the
+  detail and "Try sending again", and `run.retry_start()` (or starting again) sends it with the
+  same Idempotency-Key once the connection is upgraded. `Operation.start` on a standard
+  connection raises `RealtimeRequired` before writing a run or calling QuBe Sync.
+- Kit: a start refused with another 4xx keeps why on the failed run: `error` is
+  `{code: "refused", message, detail}`, the message a sentence from the answer's body and the
+  detail its status, so the run status shows it.
+- Kit: `Operation.link_references` reads what QuBe Sync sends now: a `records` notification
+  (`data.records`, each with `paths`, `action`, `kind`, `sent` and `record`) or an ending's
+  `output.refs` (`{path: {list_id, type}}`). fn gets the path and an entry (`list_id`, `type`,
+  and from a notification `kind`, `action`, `full_name`, `edit_sequence`, `sent`).
+  `output.references` is no longer read: QuBe Sync doesn't send it.
+- Kit: after a 409 (or a 400 such as `not_awaiting_input`) for an answer, the run reads as
+  running rather than "Needs your answer" with no question, and the message is the new
+  `errors.question_moved_on`. A cancel posted reads "Cancelling…" (`status.cancelling`, state
+  `cancelling`, the kit's own) until the run's next event; a quiet one offers redelivery.
+- Kit: a run's `run_url` is read from the start answer's `links.self`, falling back to
+  `links.run`, and `cancel_url` is cleared when the run ends.
+- Kit: `Run.error_detail` is the error's `hint`, else its `detail`.
+- Kit: a rows field's boolean columns answer `true` or `false`, not the text `"true"`, and the
+  search route passes an empty `q` through (the list's first records).
+- Kit: Connect (`POST quickbooks/connections`) takes `type=realtime` or `type=standard` (else the
+  `connection_type` setting; any other answers 422), keeps it on the row, and sends back through
+  setup only a never-connected connection of that type.
 
 ### Added
 
@@ -41,6 +75,52 @@ concatenated it stops working; use `event.error.message` (or `str(event.error)`)
   `links["onboarding"]`. `ConnectionEvent.connected`, `.setup_cancelled`, `.stalled` and
   `.resumed` say which of the others it is. The vendored test vectors have the new event, and
   the workflow vectors' bodies as QuBe Sync now sends them (each prompt choice has a `role`).
+- Kit, a connection switched to another company file: `connection.company_file_changed` sets the
+  connection back to `pending`, clears `stall_reason`, marks its `qube_quickbooks_records` rows
+  stale (`stale_since`, ids kept), deletes its sync marks and sets `company_file_changed_at` and
+  `company_file_revision`, under the row's lock with the revision check. One that comes after a
+  later event still forgets the file when it's newer than `company_file_revision` and runs the
+  hook, leaving `status` and `revision` alone; a redelivery does nothing. Then the new
+  `ConnectionEvents.company_file_changed(event)` hook runs (it logs by default).
+- Kit: a stale link is never used: `qb_id_for`, `find_linked`, `quickbooks_record`,
+  `in_quickbooks`, `not_in_quickbooks` and `SyncStatus` read current links only
+  (`QuickbooksRecord.stale()`, `.missing()`, `.under_review()`, `.current()`;
+  `Connection.stale_links()`, `.missing_links()`, `.review_links()`). `link` makes the row it
+  writes current. `SyncStatus` ignores a run made before `company_file_changed_at`.
+- Kit: `qubesync.kit.LinkCheck`: on the next `connection.connected` it queues a plain request
+  per kind with stale links (`<kind>.query` by up to 50 ListIDs or TxnIDs, as
+  `OPERATIONS[...].id_param` says; a kind with neither is kept as missing at once, and
+  reported). An id found with the same name (case and spacing ignored), or kept without a name,
+  is current again with the answer's EditSequence; one found under another name is held for
+  review (`review_since`, `review_name`, unused): `Connection.confirm_link(link)` makes it
+  current with QuickBooks' name, `reject_link(link)` makes it missing (`link_under_review`). One
+  the answer leaves out is kept as missing (`missing_since`, unused): QuickBooks' 500 warning
+  still returns every id it has. An answer with rows it didn't ask for or an odd shape, or to a
+  check queued before the last company file change, settles nothing. After each batch the new
+  `ConnectionEvents.links_checked(kind, found, relinked, review, missing, stale_left)` runs (it
+  logs by default). `Connection.check_stale_links()` starts the checks again by hand.
+- Kit: `Operation.start` and `Request.queue` raise `qubesync.kit.LinkBeingChecked` for a record
+  whose link is still stale on the connection (`Connection.checking_link(record)`), first
+  queuing its kind's check again when the last one ended (or never got an answer) over
+  `LinkCheck.RETRY_AFTER` (5 minutes) ago, and `qubesync.kit.LinkNeedsReview` for one under
+  review (both `NotReady`).
+- Kit: `POST quickbooks/connections/<id>/company_file` (`kit.company_file`; Django
+  `qubesync:connection_company_file`, Flask `qubesync_connections.connection_company_file`,
+  FastAPI `qubesync_connection_company_file`): renews the connection's links and redirects to
+  its `links.company_file`. 404 for a simulated connection.
+- Kit: `{% qube_manage_connection connection %}` (Flask `qube_manage_connection(connection)`,
+  FastAPI `qube_manage_connection(request, connection)`, template
+  `qubesync/manage_connection.html`, `ManageConnectionView`): "Set up QuickBooks again" and,
+  unless it's simulated, "Use a different company file", while the connection is connected or
+  stalled. New messages `connection.set_up_again` and `connection.use_different_company_file`;
+  `Connection.set_up()`, `.simulated()`, `.standard()`, `.company_file_switchable()`.
+- Kit: `qube_connections.connection_type` (`realtime`, `standard` or `simulated`), set when
+  Connect makes the connection, adopted with its QuBe Sync connection, and kept up to date by
+  its events; `Connection.refresh_type()` reads it from QuBe Sync after an upgrade.
+- Kit: `qube_runs.headline`, every event's sentence for a person, shown for an ended run whose
+  reason doesn't already say it (`.qube-run-headline`). `Run.with_errors()`: an outcome such as
+  `pushed_with_errors` reads "Done, but some didn't go through" (`status.done_with_errors`) and
+  adds `.qube-run-with-errors`. `Run.realtime_required()`.
 - `qubesync.operations.OPERATIONS` entries carry `id_param`: the id list a query looks records
   up by (`"list_id"` or `"txn_id"`), None for a query with neither (company, preferences,
   reports) and for every other action. Generated by `scripts/generate_operations.py` from each
