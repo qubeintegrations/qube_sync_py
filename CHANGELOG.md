@@ -13,7 +13,7 @@ It's a minor version because, before 1.0, a change to what a reader returns goes
 number. Code that compared it with a str (`event.error == "text"`), called str methods on it or
 concatenated it stops working; use `event.error.message` (or `str(event.error)`).
 
-The integration kit catches up with qube_rails 0.3.1 (unreleased): its 0.2.1 behaviour, the
+The integration kit catches up with qube_rails 0.3.1: its 0.2.1 behaviour, the
 company-file change with its 0.3.1 follow-ups, and the question screen's redesign.
 Migrate before this version serves any traffic: Django `python manage.py migrate qubesync`
 (`0004_connection_type_and_company_file`); SQLAlchemy, autogenerate an Alembic revision and
