@@ -118,6 +118,12 @@ class Store(object):
         atomic it's part of that transaction; outside, it's committed."""
         raise NotImplementedError
 
+    def refresh(self, row):
+        # type: (Any) -> None
+        """row read again from the database, so what update_all wrote shows and nothing is left
+        for the ORM to write."""
+        raise NotImplementedError
+
     def values(self, model_name, column, **filters):
         # type: (str, str, **Any) -> List[Any]
         """The distinct values of column on the rows filters find, sorted."""

@@ -157,12 +157,13 @@ class TestALateRunEvent:
         assert len(rows) == 1 and rows[0].stale()  # one customer link, stale
         assert [r for r in rows if r.current()] == []
 
-    def test_advances_the_mark_and_links_as_before_for_a_run_started_on_the_new_file(self, s):
+    def test_advances_the_mark_and_links_as_before_for_a_run_started_on_the_new_file(self, s, world):
         s.switch_file()
         run = s.run()
         s.deliver(run, s.completed(run))
 
-        assert s.connection.last_synced_at("add_transaction") is not None
+        store = world.Run._kit_store
+        assert s.connection.last_synced_at("add_transaction") == store.utc(run.created_at)
         assert s.connection.qb_id_for(s.invoice, kind="invoice") == "T-OLD"
 
 
@@ -390,6 +391,7 @@ class TestRetryingAnOldStart:
         run = world.reload(old).retry_start()
 
         assert [call[2]["reference"] for call in s.started()] == [run.reference]
+        assert [call[1][2] for call in s.started()] == [{"operation": "invoice.create", "params": {"ref_number": "1001"}}]
         assert run.id != old.id
         assert world.reload(old).state == "cancelled"
 
@@ -461,3 +463,153 @@ class TestQueueingARecordWhoseLastRequestIsOld:
         assert row.id != old.id
         assert len(client.called("queue")) == 1
         assert world.reload(old).state == "failed"
+
+
+class TestASessionThatExpiresOnCommit:
+    """SQLAlchemy's default session (expire_on_commit=True): what the kit writes as "columns only"
+    leaves nothing for the session to write again, so the last send's time stays."""
+
+    @pytest.fixture
+    def world(self, kit_reset, monkeypatch):
+        made = make_world("sqlalchemy")
+        import kit_sqla
+
+        monkeypatch.setattr(made, "Session", kit_sqla.ExpiringSession)
+        kit.configure(db_session=kit_sqla.ExpiringSession)
+        yield made
+        kit_sqla.ExpiringSession.remove()
+
+    def test_a_run_found_by_its_reference_keeps_its_last_send(self, s, world, client, clock):
+        old = s.run(state="starting")
+        s.switch_file()
+        before = world.reload(old).updated_at
+        clock.travel(3600)
+        client.returns["list_runs"] = lambda connection_id, reference=None: [run_answer("running", reference=reference)]
+        client.returns["cancel_run"] = run_answer("running")  # not over yet
+
+        with pytest.raises(kit.OldFileWorkPending):
+            CreateInvoice.start(s.invoice, s.connection)
+        world.Session().commit()  # an app that commits its unit of work after catching it
+
+        old = world.reload(old)
+        assert (old.qube_run_id, old.updated_at) == ("run-q-old", before)
+
+
+class TestTheWindows:
+    """Just under and just over UNCONFIRMED_AFTER and DELIVERY_WINDOW, from the last send."""
+
+    def test_an_unacknowledged_start_is_pending_just_under_five_minutes_and_ended_just_over(self, s, world, clock):
+        old = s.run(state="starting")
+        s.switch_file()  # one second after its send
+        clock.travel(old_file_work.UNCONFIRMED_AFTER - 2)
+        with pytest.raises(kit.OldFileWorkPending):
+            CreateInvoice.start(s.invoice, s.connection)
+
+        clock.travel(2)
+        CreateInvoice.start(s.invoice, s.connection)
+        assert world.reload(old).state == "cancelled"
+
+    def test_a_completed_run_is_held_just_under_a_day_and_its_ending_applied_just_over(self, s, world, client, clock):
+        old = s.run(qube_run_id="run-q-old", cancel_url=CANCEL_URL)
+        s.switch_file()
+        client.raises["cancel_run"] = api_error(409, {})
+        client.returns["get_run"] = dict(run_answer("completed", reference=old.reference), revision=9, outcome="added",
+                                         workflow="add_transaction", output={})
+        clock.travel(old_file_work.DELIVERY_WINDOW - 2)
+        with pytest.raises(kit.OldFileWorkPending):
+            CreateInvoice.start(s.invoice, s.connection)
+
+        clock.travel(2)
+        CreateInvoice.start(s.invoice, s.connection)
+        assert (world.reload(old).state, world.reload(old).revision) == ("completed", 9)
+
+    def test_an_answered_request_is_held_just_under_a_day_and_ended_just_over(self, s, world, client, clock):
+        old = world.request(s.customer, s.connection, qube_id="req-q-old")
+        s.switch_file()
+        client.returns["get_request"] = {"id": "req-q-old", "state": "response_received"}
+        clock.travel(old_file_work.DELIVERY_WINDOW - 2)
+        with pytest.raises(kit.OldFileWorkPending):
+            FindCustomer.queue(s.customer, s.connection)
+
+        clock.travel(2)
+        FindCustomer.queue(s.customer, s.connection)
+        assert world.reload(old).state == "response_received" and world.reload(old).ended_at is not None
+
+
+class TestSettlingBranches:
+    def test_ends_a_run_quickbooks_sync_no_longer_has(self, s, world, client):
+        old = s.run(qube_run_id="run-q-old", cancel_url=CANCEL_URL)
+        s.switch_file()
+        client.raises["cancel_run"] = api_error(404, {})
+        client.raises["get_run"] = api_error(404, {})
+
+        CreateInvoice.start(s.invoice, s.connection)
+
+        old = world.reload(old)
+        assert (old.state, old.cancel_reason) == ("cancelled", kit.t("status.company_file_changed"))
+
+    def test_takes_a_cancelled_ending_quickbooks_sync_reports_and_cancels_a_run_without_a_cancel_url(self, s, world, client):
+        cancelled = s.run(qube_run_id="run-q-old")
+        s.switch_file()
+        client.returns["get_run"] = run_answer("cancelled")
+
+        CreateInvoice.start(s.invoice, s.connection)
+        assert world.reload(cancelled).state == "cancelled"
+        assert client.called("cancel_run") == []
+
+        going = s.run(world.invoice(s.account, number="1002"), qube_run_id="run-q-2")
+        world.update(going, created_at=world.Run._kit_store.now() - __import__("datetime").timedelta(seconds=5))
+        client.returns["get_run"] = run_answer("running")
+        client.returns["cancel_run"] = run_answer("cancelled")
+        CreateInvoice.start(world.reload(going).record, s.connection)
+        assert len(client.called("cancel_run")) == 1  # by the run's own links.cancel
+        assert world.reload(going).state == "cancelled"
+
+    def test_ends_a_request_quickbooks_sync_no_longer_has(self, s, world, client):
+        old = world.request(s.customer, s.connection, qube_id="req-q-old")
+        s.switch_file()
+        client.raises["get_request"] = api_error(404, {})
+
+        FindCustomer.queue(s.customer, s.connection)
+
+        old = world.reload(old)
+        assert (old.state, old.error) == ("failed", {"error_type": "company_file_changed"})
+
+    def test_discards_a_retryable_request(self, s, world, client):
+        old = world.request(s.customer, s.connection, qube_id="req-q-old")
+        s.switch_file()
+        answers = [{"state": "retryable"}, {"state": "discarded", "error": {"error_type": "discarded"}}]
+        client.returns["get_request"] = lambda *a: answers.pop(0)
+
+        FindCustomer.queue(s.customer, s.connection)
+
+        assert len(client.called("discard_request")) == 1
+        assert world.reload(old).state == "discarded"
+
+    @pytest.mark.parametrize("state", ["error", "timed_out"])
+    def test_ends_a_request_with_the_state_and_error_quickbooks_sync_answers(self, s, world, client, state):
+        old = world.request(s.customer, s.connection, qube_id="req-q-old")
+        s.switch_file()
+        client.returns["get_request"] = {"state": state, "error": {"error_type": "quickbooks_business_error"}}
+
+        FindCustomer.queue(s.customer, s.connection)
+
+        old = world.reload(old)
+        assert (old.state, old.error) == (state, {"error_type": "quickbooks_business_error"})
+
+    def test_a_claim_under_the_lock_raises_pending_for_old_work_made_since_start_settled(self, s):
+        s.run(state="starting")
+        s.switch_file()
+
+        with pytest.raises(kit.OldFileWorkPending, match="being settled"):
+            CreateInvoice._claim_run(s.invoice, s.connection)
+
+    def test_a_held_link_onto_an_id_current_on_another_record_writes_nothing(self, s, world):
+        other = world.invoice(s.account, number="1002")
+        s.connection.link(other, kind="invoice", qb_id="T-1", name="1002")
+
+        with s.connection.holding_links("test"):
+            assert s.connection.link(s.invoice, kind="invoice", qb_id="T-1", name="1001") is None
+
+        row = s.connection.quickbooks_record("T-1", kind="invoice")
+        assert (row.record.id, row.name, row.current()) == (other.id, "1002", True)

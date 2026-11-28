@@ -766,3 +766,17 @@ class TestBoundedChecks:
 
         assert world.reload(row).state == "queued"
         assert len(s.checks("invoice")) == 1
+
+
+def test_revives_nothing_while_the_connection_isnt_connected(world, client, clock):
+    s = Setup(world, client)
+    s.event("connection.connected", {"revision": 6})
+    s.event("connection.stalled", {"revision": 7})
+    queued = len(client.called("queue"))
+    clock.travel(kit.LinkCheck.NO_ANSWER_AFTER * 2)
+
+    with pytest.raises(kit.LinkBeingChecked):
+        s.connection.wait_for_link_check(s.invoice, "it")
+
+    assert len(client.called("queue")) == queued
+    assert {r.state for r in s.checks("invoice")} == {"queued"}

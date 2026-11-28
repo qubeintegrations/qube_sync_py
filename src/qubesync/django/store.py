@@ -85,6 +85,10 @@ class DjangoStore(Store):
         with transaction.atomic(using=self._db()):
             return rows.update(**values)
 
+    def refresh(self, row):
+        # type: (Any) -> None
+        row.refresh_from_db()
+
     def values(self, model_name, column, **filters):
         # type: (str, str, **Any) -> List[Any]
         rows = _filtered(self.model(model_name)._base_manager.all(), filters)

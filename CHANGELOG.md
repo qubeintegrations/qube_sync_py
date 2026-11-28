@@ -93,7 +93,8 @@ without the migration every sync fails.
   - a refused answer (422) comes back in the question with what was typed in its text, number,
     select and checkbox fields, marked `aria-invalid` and described by the refusal
     (`Reply.refusal`, `qubesync.kit.REFUSAL_KEY` in a session, at most 1,000 characters of
-    values; FastAPI without sessions keeps it in the error cookie), shown only on the question it
+    values; FastAPI without sessions keeps it in its own signed, HttpOnly cookie), shown only on
+    the question it
     was for (`QuestionView.refused_choice`, `refused_values`, `error_id`; `FieldView.value`,
     `invalid`, `error_id`). `question_context` takes `refusal=`; `take_refusal` in the Django
     and Flask adapters.
@@ -131,7 +132,9 @@ without the migration every sync fails.
   `{"error_type": "company_file_changed"}`); one refused as `realtime_required` at once. Otherwise
   the new `qubesync.kit.OldFileWorkPending` (a `NotReady`) is raised and nothing is sent. Each
   start and queue stamps `updated_at` (its last send). The retry route logs `NotReady`.
-  `Connection.before_company_file_change(row)` is new. A link check from before the switch is
+  `Connection.before_company_file_change(row)` is new. Writing a column without moving the last
+  send reads the row again afterwards (`Store.refresh`), so a SQLAlchemy session that expires on
+  commit has nothing left to write. A link check from before the switch is
   ended at once, so `connected` queues the open file's.
 - Kit, link checks that keep failing or never answer: one QuBe Sync took but never answered for
   `LinkCheck.NO_ANSWER_AFTER` (an hour, counted from the later of its own and the connection's

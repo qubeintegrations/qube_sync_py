@@ -113,9 +113,8 @@ def _stamp_sent(row, model):
     # type: (Any, str) -> None
     # Each send stamps updated_at: OldFileWork's margin counts from the last one.
     store = row._kit_store
-    now = store.now()
-    store.update_all(model, {"updated_at": now}, id=row.id)
-    row.updated_at = now
+    store.update_all(model, {"updated_at": store.now()}, id=row.id)
+    store.refresh(row)
 
 
 def without_nils(value):

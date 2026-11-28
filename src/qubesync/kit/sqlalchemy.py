@@ -410,6 +410,10 @@ class SQLAlchemyStore(Store):
             session.commit()
         return count
 
+    def refresh(self, row):
+        # type: (Any) -> None
+        self.session().refresh(row)
+
     def values(self, model_name, column, **filters):
         # type: (str, str, **Any) -> List[Any]
         attribute = getattr(self.model(model_name), column)

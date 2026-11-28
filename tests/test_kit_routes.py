@@ -287,6 +287,64 @@ class TestConnectType:
         assert [c.connection_type for c in world.all(world.Connection) if c.qube_id == "conn-q-new"] == ["standard"]
         assert "couldn't read connection" in caplog.text
 
+    def test_asks_about_a_row_once(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        world.connection(account, qube_id="conn-q-old", status="pending")  # QuBe Sync says realtime
+        made_ids = iter(["conn-q-new", "conn-q-newer"])
+        client.returns["create_connection"] = lambda **kwargs: {"id": next(made_ids), "links": {"onboarding": ONBOARDING}}
+
+        http.post("/quickbooks/connections", account=account)
+        made = [c for c in world.all(world.Connection) if c.qube_id == "conn-q-new"][0]
+        world.update(made, status="connected")  # so the next Connect looks again
+        assert [c.revision for c in world.all(world.Connection) if c.qube_id == "conn-q-old"] == [0]
+        http.post("/quickbooks/connections", account=account)
+
+        assert [c[1] for c in client.called("get_connection")] == [("conn-q-old",)]  # not asked again
+        assert len(client.called("create_connection")) == 2
+
+    def test_stops_at_the_first_lookup_that_gets_no_answer(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        world.ago(world.connection(account, qube_id="conn-q-a", status="pending"), 60)
+        world.connection(account, qube_id="conn-q-b", status="pending")
+        client.raises["get_connection"] = timeout()
+        client.returns["create_connection"] = {"id": "conn-q-new", "links": {"onboarding": ONBOARDING}}
+
+        http.post("/quickbooks/connections", account=account)
+
+        assert len(client.called("get_connection")) == 1
+        assert len(client.called("create_connection")) == 1
+
+    def test_moves_to_the_next_row_after_an_api_error(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        world.ago(world.connection(account, qube_id="conn-q-a", status="pending"), 60)
+        world.connection(account, qube_id="conn-q-b", status="pending")
+        answers = {"conn-q-b": api_error(404, {"code": "not_found"}), "conn-q-a": {"id": "conn-q-a", "type": "standard"}}
+
+        def get_connection(id):
+            answer = answers[id]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        client.returns["get_connection"] = get_connection
+        http.post("/quickbooks/connections", account=account)
+
+        assert [c[1][0] for c in client.called("get_connection")] == ["conn-q-b", "conn-q-a"]
+        assert client.called("create_connection") == []
+        assert [c.qube_id for c in world.all(world.Connection) if c.connection_type == "standard"] == ["conn-q-a"]
+
+    def test_asks_about_three_rows_at_most_and_never_a_simulated_one(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        for n in range(4):
+            world.ago(world.connection(account, qube_id="conn-q-%d" % n, status="pending"), 60 - n)
+        world.update(world.connection(account, qube_id="conn-q-sim", status="pending"), connection_type="simulated")
+        client.returns["create_connection"] = {"id": "conn-q-new", "links": {"onboarding": ONBOARDING}}
+
+        http.post("/quickbooks/connections", account=account)
+
+        asked = [c[1][0] for c in client.called("get_connection")]
+        assert len(asked) == 3 and "conn-q-sim" not in asked
+
     def test_answers_422_for_another_type(self, http, world, account, client):
         response = http.post("/quickbooks/connections", {"type": "simulated"}, account=account)
 
@@ -992,6 +1050,16 @@ class TestRetryStart:
         assert client.called("start_run") == []
         assert world.reload(run).state == "realtime_required"
 
+    def test_goes_back_while_an_old_files_start_is_still_being_settled(self, http, world, account, invoice, run, client):
+        connection = world.update(run.connection, company_file_changed_at=world.Run._kit_store.now())
+        assert connection.before_company_file_change(world.reload(run))
+
+        response = self.retry(http, run, account, invoice)  # NotReady: logged, not raised
+
+        assert response.status == 303
+        assert client.called("start_run") == []
+        assert world.reload(run).state == "starting"
+
     def test_goes_back_saying_so_for_a_run_that_isnt_starting(self, http, world, account, invoice, run, client):
         run = world.update(run, state="running")
 
@@ -1426,7 +1494,17 @@ class TestReviewLinks:
         response = self.settle(http, connection, link, "reject", account)  # a second click, another tab
 
         assert response.status == 303
-        assert world.reload(link).missing_since is None
+        link = world.reload(link)
+        assert (link.missing_since, link.review_since, link.name) == (None, None, "Riverbend Plumbing")
+
+    @pytest.mark.parametrize("how", ["confirm", "reject"])
+    def test_goes_back_unchanged_for_a_current_link(self, http, world, account, connection, customer, how):
+        link = connection.link(customer, kind="customer", qb_id="80000031-1", name="Current")
+
+        assert self.settle(http, connection, link, how, account).status == 303
+
+        link = world.reload(link)
+        assert (link.missing_since, link.review_since, link.name, link.current()) == (None, None, "Current", True)
 
     def test_answers_404_for_another_accounts_connection_or_a_link_on_another_connection(self, http, world, account, connection, customer):
         other_account = world.account("Other")

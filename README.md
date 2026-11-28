@@ -1421,7 +1421,9 @@ starts on "Choose…". No submit or Next is disabled: the browser's own validati
 missing. A refused answer (422) comes back in the question with what was typed in its simple
 fields (text, number, select, checkbox), marked `aria-invalid` and described by the refusal; with
 a session it's kept under `qubesync.kit.REFUSAL_KEY` (at most 1,000 characters of values, so it
-fits a cookie session), and FastAPI without sessions keeps it in the error cookie. A screen never
+fits a cookie session); FastAPI without sessions keeps it in a cookie of its own
+(`REFUSAL_KEY`), HttpOnly and signed with the webhook secret, shown once per process and gone in a
+minute or on the next of the kit's routes. A screen never
 shows more than one filled button (a closed disclosure's aside). The form gets
 `data-qube-choice-kind`, the button `data-qube-button` (its style).
 

@@ -238,13 +238,13 @@ def _request_at_qube(row, connection):
         return None
 
 
-# Columns only, keeping updated_at: the time of its last send.
+# Columns only, keeping updated_at: the time of its last send. The row is read again rather than
+# set, so a session that expired it on commit has nothing more to write.
 def _columns(row, model, **values):
     # type: (Any, str, **Any) -> None
     store = row._kit_store
     store.update_all(model, dict(values, updated_at=row.updated_at), id=row.id)
-    for name, value in values.items():
-        setattr(row, name, value)
+    store.refresh(row)
 
 
 # Under its lock, and only if nothing ended it meanwhile. The revision stays, so its webhooks still

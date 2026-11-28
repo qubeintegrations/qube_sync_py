@@ -62,3 +62,7 @@ def reset():
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     qube_tables.metadata.create_all(engine)
+
+# A session as SQLAlchemy makes one by default (expire_on_commit=True), for the tests that check
+# the kit writes nothing more after a commit than it means to.
+ExpiringSession = scoped_session(sessionmaker(bind=engine))
