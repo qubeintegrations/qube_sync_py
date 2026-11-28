@@ -5,7 +5,7 @@ All notable changes to the QubeSync Python library will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0] - Unreleased
+## [0.5.0] - 2026-11-28
 
 For QuBe Sync's new workflow webhook shape, and the request webhook additions below. One read
 changes: `WorkflowRunEvent.error` returns a `WorkflowRunError` instead of the body's raw value.
