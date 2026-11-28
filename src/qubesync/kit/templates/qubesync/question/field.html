@@ -1,4 +1,5 @@
-{#- The wrapper every field piece renders its control (control, HTML) in, with the field's label. -#}
+{#- The wrapper every field piece renders its control (control, HTML) in, with its label; a field
+    that isn't required says "(optional)" (question.optional) after it (not a checkbox). -#}
 {% autoescape true %}
 {% if field.labelled %}
 <div class="{{ qube_classes('field', 'qube-field', 'qube-field-' ~ field.type) }}">
@@ -6,7 +7,7 @@
   {{ control }}
   <label for="{{ field.dom_id }}" class="{{ qube_classes('label', 'qube-label') }}">{{ field.label }}</label>
   {% else %}
-  <label for="{{ field.dom_id }}" class="{{ qube_classes('label', 'qube-label') }}">{{ field.label }}</label>
+  <label for="{{ field.dom_id }}" class="{{ qube_classes('label', 'qube-label') }}">{{ field.label }}{% if field.optional %} <span class="qube-optional">{{ qube_t('question.optional') }}</span>{% endif %}</label>
   {{ control }}
   {% endif %}
 </div>

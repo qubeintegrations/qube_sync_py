@@ -91,6 +91,7 @@ __all__ = [
     "manage_connection_html",
     "assets_html",
     "take_error",
+    "take_refusal",
     "TEMPLATES",
 ]
 
@@ -106,7 +107,9 @@ Blueprints = namedtuple("Blueprints", ["webhooks", "connections", "questions"])
 
 def _response(reply):
     # type: (kit.Reply) -> Any
-    if reply.error is not None and not _keep_error(reply.error):
+    if reply.refusal is not None and _keep(kit.REFUSAL_KEY, reply.refusal):
+        pass  # its question shows it, with what was typed
+    elif reply.error is not None and not _keep_error(reply.error):
         return _response(reply.fallback)
     if reply.location is not None:
         return redirect(reply.location, code=reply.status)
@@ -120,8 +123,13 @@ def _response(reply):
 def _keep_error(message):
     # type: (str) -> bool
     # In the session, for the templates to show once; a NullSession (no SECRET_KEY) can't.
+    return _keep(kit.ERROR_KEY, message)
+
+
+def _keep(key, value):
+    # type: (str, Any) -> bool
     try:
-        session[kit.ERROR_KEY] = message
+        session[key] = value
     except RuntimeError:
         return False
     return True
@@ -144,6 +152,17 @@ def sync_status(record, operation, connection=None):
     if connection is not None:
         return kit.SyncStatus.of(connection, record, operation)
     return kit.SyncStatus.latest(record, operation)
+
+
+def take_refusal():
+    # type: () -> Any
+    """A refused answer a route left in the session, removed: its question shows it once."""
+    if not has_request_context():
+        return None
+    try:
+        return session.pop(kit.REFUSAL_KEY, None)
+    except RuntimeError:
+        return None
 
 
 def take_error():
@@ -375,7 +394,11 @@ def question_context(record, operation):
     latest run of operation (a slug), if it's asking, where it's answered, and the session's
     message (taken)."""
     return kit.question_context(
-        record, operation, lambda run: url_for("qubesync_questions.question", id=run.id), error=take_error()
+        record,
+        operation,
+        lambda run: url_for("qubesync_questions.question", id=run.id),
+        error=take_error(),
+        refusal=take_refusal(),
     )
 
 

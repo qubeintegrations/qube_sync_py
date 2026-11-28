@@ -30,7 +30,9 @@ __all__ = [
 
 def response(reply, request=None):
     # type: (kit.Reply, Optional[HttpRequest]) -> HttpResponse
-    if reply.error is not None:
+    if reply.refusal is not None and _keep(request, kit.REFUSAL_KEY, reply.refusal):
+        pass  # its question shows it, with what was typed
+    elif reply.error is not None:
         if not _keep_error(request, reply.error):
             return response(reply.fallback)
     if reply.location is not None:
@@ -47,10 +49,15 @@ def response(reply, request=None):
 def _keep_error(request, message):
     # type: (Optional[HttpRequest], str) -> bool
     # In the session, for the templates to show once.
+    return _keep(request, kit.ERROR_KEY, message)
+
+
+def _keep(request, key, value):
+    # type: (Optional[HttpRequest], str, Any) -> bool
     session = getattr(request, "session", None)
     if session is None:
         return False
-    session[kit.ERROR_KEY] = message
+    session[key] = value
     return True
 
 

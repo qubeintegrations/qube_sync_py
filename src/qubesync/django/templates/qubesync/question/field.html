@@ -1,11 +1,11 @@
-{# The wrapper every field piece renders its control (control, HTML) in, with the field's label. #}{% load qubesync %}
+{# The wrapper every field piece renders its control (control, HTML) in, with its label; a field that isn't required says "(optional)" after it (not a checkbox). #}{% load qubesync %}
 {% if field.labelled %}
 {% with "qube-field-"|add:field.type as type_class %}<div class="{% qube_classes "field" "qube-field" type_class %}">{% endwith %}
   {% if field.type == "boolean" %}
   {{ control }}
   <label for="{{ field.dom_id }}" class="{% qube_classes "label" "qube-label" %}">{{ field.label }}</label>
   {% else %}
-  <label for="{{ field.dom_id }}" class="{% qube_classes "label" "qube-label" %}">{{ field.label }}</label>
+  <label for="{{ field.dom_id }}" class="{% qube_classes "label" "qube-label" %}">{{ field.label }}{% if field.optional %} <span class="qube-optional">{% qube_t "question.optional" %}</span>{% endif %}</label>
   {{ control }}
   {% endif %}
 </div>

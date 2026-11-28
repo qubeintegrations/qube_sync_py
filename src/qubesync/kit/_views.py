@@ -19,6 +19,8 @@ __all__ = [
     "CellView",
     "DetailView",
     "OptionView",
+    "FactView",
+    "PickedView",
     "RunStatusView",
     "ManageConnectionView",
     "STALL_REASONS",
@@ -66,15 +68,34 @@ class OptionView(object):
         self.label = label
 
 
+class FactView(object):
+    """One fact of a record a choice is about ("Balance", "1,250.00"): label and value."""
+
+    def __init__(self, label, value):
+        # type: (Optional[str], Optional[str]) -> None
+        self.label = label
+        self.value = value
+
+
 class QuestionView(object):
     """The open question of a run, built from the prompt QuBe Sync sent: message, details,
-    choices (picks, forms and exits), token, action_url, search_url, error and prompt."""
+    choices, token, action_url, search_url, error and prompt, and refused_choice and
+    refused_values when the refusal passed in is this question's (a 422 for one of its choices).
+    The choices are laid out by where they show: picks, searches, alongside, forms, disclosed and
+    exits (README, "Styling")."""
 
-    def __init__(self, prompt, action_url, search_url, error=None):
-        # type: (Dict[str, Any], str, str, Optional[str]) -> None
+    def __init__(self, prompt, action_url, search_url, error=None, refusal=None):
+        # type: (Dict[str, Any], str, str, Optional[str], Optional[Dict[str, Any]]) -> None
         self.prompt = prompt
         self.message = str(prompt.get("message") or "")
         self.token = str(prompt.get("token") or "")
+        self.refused_choice = None  # type: Optional[str]
+        self.refused_values = {}  # type: Dict[str, Any]
+        if isinstance(refusal, dict) and str(refusal.get("token") or "") == self.token:
+            error = error or refusal.get("message")
+            self.refused_choice = str(refusal.get("choice") or "")
+            values = refusal.get("values")
+            self.refused_values = values if isinstance(values, dict) else {}
         self.details = [
             DetailView(row.get("label"), row.get("value")) for row in prompt.get("details") or [] if isinstance(row, dict)
         ]
@@ -83,33 +104,42 @@ class QuestionView(object):
         self.error = error
         choices = [c for c in prompt.get("choices") or [] if isinstance(c, dict)]
         self.choices = [ChoiceView(choice, n, self) for n, choice in enumerate(choices)]
+        self.searches = []  # type: List[ChoiceView]
+        self.alongside = []  # type: List[ChoiceView]
+        self.disclosed = []  # type: List[ChoiceView]
         self._arrange()
 
     @classmethod
-    def from_run(cls, run, action_for, error=None):
-        # type: (Any, Callable[[Any], str], Optional[str]) -> Optional[QuestionView]
+    def from_run(cls, run, action_for, error=None, refusal=None):
+        # type: (Any, Callable[[Any], str], Optional[str], Optional[Dict[str, Any]]) -> Optional[QuestionView]
         """The question run is asking, or None when it isn't. action_for(run) is its question
-        route."""
+        route; refusal is what the last refused answer left (token, choice, message, values)."""
         prompt = run.open_question if run is not None else None
         if prompt is None:
             return None
         action = action_for(run)
-        return cls(prompt, action_url=action, search_url="%s/search" % action, error=error)
+        return cls(prompt, action_url=action, search_url="%s/search" % action, error=error, refusal=refusal)
 
     @property
     def picks(self):
         # type: () -> List[ChoiceView]
-        return [c for c in self.choices if c.kind == "pick"]
+        """The option rows: the offered records, a slot per search box for its picked match
+        (hidden until the script fills it), then the rest."""
+        offered = [c for c in self.choices if c.kind == "pick" and c.role == "pick"]
+        rest = [c for c in self.choices if c.kind == "pick" and c.role != "pick"]
+        return offered + [PickedView(c) for c in self.searches] + rest
 
     @property
     def forms(self):
         # type: () -> List[ChoiceView]
-        return [c for c in self.choices if c.kind == "form"]
+        return [c for c in self.choices if c.kind == "form" and c not in self.searches and c not in self.disclosed]
 
     @property
     def exits(self):
         # type: () -> List[ChoiceView]
-        return [c for c in self.choices if c.kind == "exit"]
+        """The exits not beside offered records, cancel last."""
+        listed = [c for c in self.choices if c.kind == "exit" and c not in self.alongside]
+        return [c for c in listed if not c.cancel] + [c for c in listed if c.cancel]
 
     @property
     def plain(self):
@@ -117,46 +147,173 @@ class QuestionView(object):
         """Neither a pick nor a form: the choices show in one row, the first primary."""
         return not self.picks and not self.forms
 
-    # With no picks but a form, a plain choice before the first form (a name clash's "Use the
-    # existing record") is a pick too. One filled button at most.
+    @property
+    def joined_form(self):
+        # type: () -> Optional[ChoiceView]
+        """The one form whose button row also holds the exits: no picks, one form, and exits
+        without descriptions. Else None, and the exits have a footer row of their own."""
+        forms = self.forms
+        if self.picks or len(forms) != 1 or any(c.description for c in self.exits):
+            return None
+        return forms[0]
+
+    @property
+    def offered_count(self):
+        # type: () -> int
+        return len([c for c in self.choices if c.kind == "pick" and c.role == "pick"])
+
+    @property
+    def matches(self):
+        # type: () -> bool
+        return self.offered_count > 0
+
+    @property
+    def roles(self):
+        # type: () -> bool
+        """Whether QuBe Sync said each choice's role (prompt.choices[].role)."""
+        return any(c.role for c in self.choices)
+
+    @property
+    def error_id(self):
+        # type: () -> str
+        """The id of the refusal's message, which the refused choice's fields point at."""
+        return "qube-error-%s" % self.token
+
+    def divided(self, choice, n):
+        # type: (Any, int) -> bool
+        """Whether an "or" goes before form n: another form before it, or the picks."""
+        return n > 0 or bool(self.picks)
+
+    @staticmethod
+    def mid_sentence(label):
+        # type: (Any) -> str
+        """A label as it reads after "or": its first letter lowercased."""
+        text = "" if label is None else str(label)
+        return text[:1].lower() + text[1:]
+
+    def ui_text(self, key, **values):
+        # type: (str, **Any) -> str
+        """One of the kit's own words for this question (question.<key> in the messages)."""
+        return t("question.%s" % key, **values)
+
+    @property
+    def form_rows(self):
+        # type: () -> List[Dict[str, Any]]
+        """forms with what a template that can't call divided or compare choices needs: each
+        {"choice", "divided", "exits"} (exits: the joined form's)."""
+        joined = self.joined_form
+        return [
+            {"choice": c, "divided": self.divided(c, n), "exits": self.exits if c is joined else []}
+            for n, c in enumerate(self.forms)
+        ]
+
+    # Kinds and button styles. With roles: the offered records are picks, the first the one
+    # primary action; a search is a form; decline and cancel are exits; an answer shows by its
+    # shape. Offered records beside a decline weigh the same as it; a promoted row (a name
+    # clash's "Use the existing record") leads, the forms after it behind "or <its label>…".
     def _arrange(self):
         # type: () -> None
-        kinds = [c.kind for c in self.choices]
-        if "pick" not in kinds and "form" in kinds:
-            for choice in self.choices[: kinds.index("form")]:
-                if not choice.secondary:
-                    choice.kind = "pick"
-        if self.plain:
-            primary = next((c for c in self.choices if not c.secondary), None)
+        roles = self.roles
+        for c in self.choices:
+            c.arrange(_kind_by_role(c) if roles else c.kind, None)
+        promoted = self._promote_rows()
+        offered = [c for c in self.choices if c.kind == "pick" and c.role == "pick"]
+        all_forms = [c for c in self.choices if c.kind == "form"]
+        plain = not any(c.kind == "pick" for c in self.choices) and not all_forms
+        promoted_first = promoted[0] if promoted else None
+        if offered:
+            primary = offered[0]
+        elif promoted_first is not None:
+            primary = promoted_first
+        elif plain:
+            primary = next((c for c in self.choices if not c.cancel), None)
         else:
-            primary = self.forms[0] if self.forms else None
+            primary = next((c for c in all_forms if c.role != "search"), all_forms[0] if all_forms else None)
+        level = bool(offered) and any(c.role == "decline" for c in self.choices)
         for choice in self.choices:
-            if choice.kind == "pick":
-                choice.style = None
-            elif choice is primary:
-                choice.style = "primary"
-            elif choice.secondary:
-                choice.style = "ghost"
+            kind = choice.kind
+            if kind == "pick":
+                style = ("primary" if choice is primary else "secondary") if (choice in offered or choice in promoted) else None
+            elif choice is primary or (kind == "form" and promoted_first is not None):
+                style = "primary"
+            elif choice.cancel:
+                style = "ghost"
             else:
-                choice.style = "secondary"
+                style = "secondary"
+            if level and choice.role == "decline":
+                if choice.row:
+                    kind = "pick"
+                style = "secondary"
+            elif level and choice in offered:
+                style = "secondary"
+            choice.arrange(kind, style)
+        self.alongside = [c for c in self.choices if level and c.role == "decline" and c.kind == "exit"]
+        self.searches = [c for c in self.choices if offered and c.kind == "form" and c.role == "search"]
+        for choice in self.searches:
+            for field in choice.fields:
+                field.make_inline()
+        self.disclosed = [c for c in self.choices if promoted_first is not None and c.kind == "form" and c.role != "search"]
+
+    # With no picks but a form, a plain choice before the first form (a name clash's "Use the
+    # existing record") is an option row too. Returns those.
+    def _promote_rows(self):
+        # type: () -> List[ChoiceView]
+        if any(c.kind == "pick" for c in self.choices):
+            return []
+        first_form = next((n for n, c in enumerate(self.choices) if c.kind == "form"), None)
+        if first_form is None:
+            return []
+        promoted = [c for c in self.choices[:first_form] if not c.cancel and c.role not in ("decline", "cancel")]
+        for c in promoted:
+            c.arrange("pick", None)
+        return promoted
+
+
+def _kind_by_role(choice):
+    # type: (ChoiceView) -> str
+    if choice.role == "pick":
+        return "pick"
+    if choice.role == "search":
+        return "form"
+    if choice.role in ("decline", "cancel"):
+        return "exit"
+    return "form" if choice.fields else "exit"
 
 
 class ChoiceView(object):
     """One thing the user can pick: a form of its own posting choice=<id> and data[...] to
     action_url. kind is "pick" (an option row), "form" (a choice with fields) or "exit" (none of
     these, cancel); style is its button's: "primary", "secondary", "ghost" (cancel), or None for
-    a pick."""
+    a pick without a button of its own. role is QuBe Sync's (pick, search, decline, cancel,
+    answer), None when the prompt has none. A choice about one record can carry title, action,
+    lines and facts in place of detail."""
+
+    ROLES = ("pick", "search", "decline", "cancel", "answer")
 
     def __init__(self, choice, index, question):
         # type: (Dict[str, Any], int, QuestionView) -> None
         self.id = str(choice.get("id") or "")
+        self.role = None  # type: Optional[str]
+        if "role" in choice:
+            self.role = choice["role"] if choice["role"] in self.ROLES else "answer"
         self.label = str(choice.get("label") or "")
+        self.title = _presence(choice.get("title"))
+        self.action = _presence(choice.get("action"))
         self.detail = _presence(choice.get("detail"))
+        self.lines = [line for line in (_presence(x) for x in (choice.get("lines") or [])) if line]
+        facts = [f for f in choice.get("facts") or [] if isinstance(f, dict)]
+        self.facts = [
+            fact for fact in (FactView(_presence(f.get("label")), _presence(f.get("value"))) for f in facts) if fact.label and fact.value
+        ]
         self.description = _presence(choice.get("description"))
         self.index = index
         self.action_url = question.action_url
+        self.token = question.token
+        self.refused = question.refused_choice == self.id
         self.fields = [
-            FieldView.from_prompt(field, question, index) for field in choice.get("fields") or [] if isinstance(field, dict)
+            FieldView.from_prompt(field, question, index, refused=self.refused)
+            for field in choice.get("fields") or []
+            if isinstance(field, dict)
         ]
         if self.fields:
             self.kind = "form"
@@ -166,27 +323,138 @@ class ChoiceView(object):
             self.kind = "exit"
         self.style = None  # type: Optional[str]
 
+    def arrange(self, kind, style):
+        # type: (str, Optional[str]) -> None
+        """Set by the QuestionView."""
+        self.kind = kind
+        self.style = style
+
+    def detail_parts(self, text=None):
+        # type: (Optional[str]) -> List[str]
+        """A text's parts (QuBe Sync joins them with " · "), each but the last ending in " ·", so
+        a line breaks between parts and never starts with the separator. The detail's by default."""
+        parts = str(self.detail if text is None else text or "").split(" · ")
+        return [part + " ·" if n < len(parts) - 1 else part for n, part in enumerate(parts)]
+
+    @property
+    def disclose_text(self):
+        # type: () -> str
+        """Its disclosure's summary: "or <its label>…"."""
+        return t("question.disclose_choice", label=QuestionView.mid_sentence(self.label))
+
+    @property
+    def line_parts(self):
+        # type: () -> List[List[str]]
+        """Each of its lines split as detail_parts does."""
+        return [self.detail_parts(line) for line in self.lines]
+
+    @property
+    def cancel(self):
+        # type: () -> bool
+        """A choice that ends the request: its role cancel, or without roles its id."""
+        return self.role == "cancel" if self.role else self.id == "cancel"
+
     @property
     def secondary(self):
         # type: () -> bool
-        """A choice that stops (cancel)."""
-        return self.id == "cancel"
+        return self.cancel
 
     @property
     def button_piece(self):
         # type: () -> str
-        """The ui_classes piece for its button."""
+        """The ui_classes piece for its button (a ghost has no host class unless ui_classes
+        gives button_ghost one)."""
         if self.style == "primary":
             return "button"
-        if self.style == "ghost" and "button_ghost" in settings().ui_classes:
+        if self.style == "ghost":
             return "button_ghost"
         return "button_secondary"
+
+    @property
+    def form_id(self):
+        # type: () -> str
+        """Its form's id: an exit's button in another form's row names it (form=)."""
+        return "qube-%s-choice-%s" % (self.token, self.index)
+
+    @property
+    def label_id(self):
+        # type: () -> str
+        """The id of an offered record's name, which its button is described by."""
+        return "qube-%s-pick-%s%s" % (self.token, self.index, "-picked" if self.slot else "")
+
+    @property
+    def rows(self):
+        # type: () -> bool
+        """One of its fields is a rows field (which needs the behaviour script)."""
+        return any(f.type == "rows" for f in self.fields)
+
+    @property
+    def waits_for_pick(self):
+        # type: () -> bool
+        """A search's submit ("Use this one"): hidden until a match is picked."""
+        return self.role == "search" and any(f.type == "search" for f in self.fields)
+
+    @property
+    def row(self):
+        # type: () -> bool
+        """It says what it is as a row of its own (title, action, lines or facts)."""
+        return self.title is not None or self.action is not None or bool(self.lines) or bool(self.facts)
+
+    @property
+    def data(self):
+        # type: () -> Dict[str, str]
+        """The hidden data[...] inputs its pick's form posts (a picked match's value)."""
+        return {}
+
+    @property
+    def slot(self):
+        # type: () -> bool
+        """A slot the script fills (a search box's picked match), hidden until then."""
+        return False
+
+
+class PickedView(ChoiceView):
+    """The row a search box under offered records shows its picked match in: an option row whose
+    "Use this one" answers the search's choice with the match. Rendered empty and hidden; the
+    script fills it."""
+
+    def __init__(self, search):
+        # type: (ChoiceView) -> None
+        self.search = search
+        self.id = search.id
+        self.role = search.role
+        self.label = ""
+        self.title = None
+        self.action = None
+        self.detail = None
+        self.lines = []  # type: List[str]
+        self.facts = []  # type: List[FactView]
+        self.description = None
+        self.fields = []  # type: List[FieldView]
+        self.index = search.index
+        self.token = search.token
+        self.action_url = search.action_url
+        self.refused = False
+        self.kind = "pick"
+        self.style = "secondary"
+
+    @property
+    def data(self):
+        # type: () -> Dict[str, str]
+        return {f.input_name: "" for f in self.search.fields if f.type == "search"}
+
+    @property
+    def slot(self):
+        # type: () -> bool
+        return True
 
 
 class FieldView(object):
     """One input: a choice's field, or a field of a rows field's record. type is "text",
     "number", "boolean", "select", "search" or "rows"; template is the piece that renders it
-    (qubesync/question/fields/<type>.html). Post its value as input_name."""
+    (qubesync/question/fields/<type>.html). Post its value as input_name. value is what it starts
+    with (a column's default, or what a refused answer had); error_id, when set, is the refusal's
+    message it's described by."""
 
     TYPES = ("text", "number", "boolean", "select", "search", "rows")
 
@@ -207,8 +475,11 @@ class FieldView(object):
         rows=None,
         context="choice",
         disabled=False,
+        value=None,
+        error_id=None,
+        optional=None,
     ):
-        # type: (str, str, Any, Optional[str], Optional[str], bool, Optional[List[OptionView]], Any, Optional[str], Optional[str], Optional[str], Optional[Dict[str, Any]], Optional[RowsView], str, bool) -> None
+        # type: (str, str, Any, Optional[str], Optional[str], bool, Optional[List[OptionView]], Any, Optional[str], Optional[str], Optional[str], Optional[Dict[str, Any]], Optional[RowsView], str, bool, Any, Optional[str], Optional[bool]) -> None
         if type not in self.TYPES:
             raise ValueError("QuBe Sync: no field type %r" % (type,))
         self.name = name
@@ -216,7 +487,7 @@ class FieldView(object):
         self.label = "" if label is None else str(label)
         self.input_name = input_name
         self.dom_id = dom_id
-        self.required = required
+        self._required = required
         self.options = options or []
         self.kind = kind
         self.search_url = search_url
@@ -226,14 +497,18 @@ class FieldView(object):
         self.rows = rows
         self.context = context
         self.disabled = disabled
+        self.value = value
+        self.error_id = error_id
+        self._optional = (not required) if optional is None else optional
+        self.inline = False
 
     @classmethod
-    def from_prompt(cls, field, question, choice_index):
-        # type: (Dict[str, Any], QuestionView, int) -> FieldView
+    def from_prompt(cls, field, question, choice_index, refused=False):
+        # type: (Dict[str, Any], QuestionView, int, bool) -> FieldView
         name = str(field.get("name") or "")
         input_name = "data[%s]" % name
         type = cls.type_of(field)
-        rows = RowsView(field, input_name=input_name, search_url=question.search_url) if type == "rows" else None
+        rows = RowsView(field, input_name=input_name, search_url=question.search_url, question=question) if type == "rows" else None
         return cls(
             name=name,
             type=type,
@@ -246,6 +521,8 @@ class FieldView(object):
             search_url=question.search_url,
             search_field=name,
             rows=rows,
+            value=question.refused_values.get(name) if refused and type != "rows" else None,
+            error_id=question.error_id if refused else None,
         )
 
     @staticmethod
@@ -270,6 +547,51 @@ class FieldView(object):
             for e in field.get("enum") or []
             if isinstance(e, dict)
         ]
+
+    @property
+    def option_rows(self):
+        # type: () -> List[Any]
+        """(option, selected) for each option, for a template that can't call selected."""
+        return [(option, self.selected(option)) for option in self.options]
+
+    def make_inline(self):
+        # type: () -> None
+        """A search box under offered records: never required (its pick is a row of its own),
+        and it says "Search QuickBooks…"."""
+        self.inline = True
+
+    @property
+    def required(self):
+        # type: () -> bool
+        return self._required and not self.inline
+
+    @property
+    def placeholder(self):
+        # type: () -> Optional[str]
+        return t("question.search_quickbooks") if self.inline else None
+
+    @property
+    def optional(self):
+        # type: () -> bool
+        """Whether it may be left empty: its label says "(optional)" (not a checkbox)."""
+        return self._optional and self.type not in ("boolean", "rows")
+
+    @property
+    def invalid(self):
+        # type: () -> bool
+        """In a refused answer: aria-invalid, described by the refusal."""
+        return self.error_id is not None
+
+    @property
+    def text_value(self):
+        # type: () -> str
+        """value as an input's value attribute takes it ("" for None)."""
+        return "" if self.value is None else str(self.value)
+
+    def selected(self, option):
+        # type: (OptionView) -> bool
+        """Whether option is the one value names (a select's, or a segmented control's)."""
+        return self.value is not None and str(self.value) == str(option.value)
 
     @property
     def template(self):
@@ -306,10 +628,11 @@ class RowsView(object):
     of each record, posted as data[<field>][<row key>][<column>]. columns are FieldViews, rows
     RowViews; set_all is the column "Set all to:" sets on every record, or None."""
 
-    def __init__(self, field, input_name, search_url):
-        # type: (Dict[str, Any], str, str) -> None
+    def __init__(self, field, input_name, search_url, question=None):
+        # type: (Dict[str, Any], str, str, Optional[QuestionView]) -> None
+        self.question = question
         self.name = str(field.get("name") or "")
-        self.label = str(field.get("label") or self.name)
+        self.label = self.name if field.get("label") is None else str(field.get("label"))
         self.input_name = input_name
         self.search_url = search_url
         declared = [c for c in field.get("columns") or [] if isinstance(c, dict)]
@@ -317,9 +640,23 @@ class RowsView(object):
         rows = [r for r in field.get("rows") or [] if isinstance(r, dict)]
         self.rows = [RowView(row, declared, self, n) for n, row in enumerate(rows)]
 
-    def cell_field(self, column, row_key, row_index, shown):
-        # type: (Dict[str, Any], str, int, bool) -> FieldView
-        """A column's control for one record; not required in the markup while hidden."""
+    def ui_text(self, key, **values):
+        # type: (str, **Any) -> str
+        """The question's words (QuestionView.ui_text), else the messages'."""
+        if self.question is not None:
+            return self.question.ui_text(key, **values)
+        return t("question.%s" % key, **values)
+
+    @property
+    def step_text(self):
+        # type: () -> str
+        """The step line's words with its placeholders left for the script."""
+        return self.ui_text("step", name="%{name}", position="%{position}", count="%{count}")
+
+    def cell_field(self, column, row_key, row_index, shown, value=None):
+        # type: (Dict[str, Any], str, int, bool, Any) -> FieldView
+        """A column's control for one record; not required in the markup while hidden. value is
+        the column's default, which starts chosen."""
         col = str(column.get("name") or "")
         prefix = re.sub(r"-+", "-", "qube-%s%s-%s" % (re.sub(r"[^A-Za-z0-9]+", "-", self.input_name), row_index, col))
         return FieldView(
@@ -337,6 +674,8 @@ class RowsView(object):
             when=_when_of(column),
             context="cell",
             disabled=not shown,
+            value=value,
+            optional=column.get("required") is not True,
         )
 
     @property
@@ -384,6 +723,12 @@ class RowView(object):
         self.index = index
         self.header_id = re.sub(r"-+", "-", "qube-row-%s%s" % (re.sub(r"[^A-Za-z0-9]+", "-", rows.input_name), index))
         asks = [str(c) for c in row.get("columns") or []]
+        # A column's default (one of its enum values) starts chosen in a row that asks it.
+        self.defaults = {}  # type: Dict[str, Any]
+        for column in declared:
+            col = str(column.get("name") or "")
+            if col in asks and column.get("default") is not None:
+                self.defaults[col] = column["default"]
         self.cells = []  # type: List[CellView]
         for column in declared:
             col = str(column.get("name") or "")
@@ -395,7 +740,7 @@ class RowView(object):
                     CellView(
                         column=col,
                         label=label,
-                        field=rows.cell_field(column, self.key, index, shown),
+                        field=rows.cell_field(column, self.key, index, shown, self.defaults.get(col)),
                         when=when,
                         shown=shown,
                         required=column.get("required") is True,
@@ -423,9 +768,10 @@ class RowView(object):
 
     def _applies(self, when):
         # type: (Dict[str, Any]) -> bool
+        chosen = dict(self.defaults, **self.values)
         for col, allowed in when.items():
             allowed = allowed if isinstance(allowed, list) else [allowed]
-            if self.values.get(col) not in allowed:
+            if chosen.get(col) not in allowed:
                 return False
         return True
 

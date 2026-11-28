@@ -61,7 +61,7 @@ except ImportError as error:  # pragma: no cover
 
 from typing import Any, Dict
 
-from ..kit import ERROR_KEY, ConnectionEvents, Operation
+from ..kit import ERROR_KEY, REFUSAL_KEY, ConnectionEvents, Operation
 from ..kit import question_context as _question_context
 from ..kit import run_status_context as _run_status_context
 
@@ -71,6 +71,7 @@ __all__ = [
     "question_context",
     "run_status_context",
     "take_error",
+    "take_refusal",
     "redirect_back",
 ]
 
@@ -87,7 +88,11 @@ def question_context(record, operation, request=None):
     from django.urls import reverse
 
     return _question_context(
-        record, operation, lambda run: reverse("qubesync:question", args=[run.pk]), error=take_error(request)
+        record,
+        operation,
+        lambda run: reverse("qubesync:question", args=[run.pk]),
+        error=take_error(request),
+        refusal=take_refusal(request),
     )
 
 
@@ -116,6 +121,16 @@ def take_error(request):
     if session is None:
         return None
     return session.pop(ERROR_KEY, None)
+
+
+def take_refusal(request):
+    # type: (Any) -> Any
+    """A refused answer a route left in request's session (token, choice, message, values),
+    removed: its question shows it once."""
+    session = getattr(request, "session", None)
+    if session is None:
+        return None
+    return session.pop(REFUSAL_KEY, None)
 
 
 def redirect_back(request, error=None):

@@ -1,4 +1,5 @@
-{#- The question's picks (question.picks): option rows, one form each. -#}
+{#- The question's picks (question.picks): option rows, one form each. The question's message says
+    what they are, so they have no heading. -#}
 {% autoescape true %}
 <div class="{{ qube_classes('picks', 'qube-picks') }}" role="list">
   {% for choice in question.picks %}{% include "qubesync/question/pick.html" %}{% endfor %}

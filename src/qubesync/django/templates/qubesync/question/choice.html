@@ -1,15 +1,29 @@
 {% comment %}
-A form or exit choice (choice, a ChoiceView): a form posting choice=<id> and data[...] for its
-fields, with your CSRF token. Its button is choice.style's ("primary", "secondary" or "ghost"),
-with that ui_classes piece (choice.button_piece).
+One choice (choice, a ChoiceView): a form posting choice=<id> and data[...] for its fields, with
+your CSRF token. Its button is choice.style's ("primary", "secondary" or "ghost"), with that
+ui_classes piece (choice.button_piece). A form choice ends in its button row
+(.qube-choice-actions): cancel at the start, its submit at the end, with the exits passed as exits
+(their buttons name their own forms, form=). With detached it renders only the form.
 {% endcomment %}{% load qubesync %}
-<form class="{% if choice.kind == "form" %}{% qube_classes "choice" "qube-choice" "qube-choice-form" %}{% else %}{% qube_classes "choice" "qube-choice" %}{% endif %}" method="post" action="{{ choice.action_url }}" data-qube-choice="{{ choice.id }}" data-qube-choice-kind="{{ choice.kind }}">
+<form class="{% if choice.kind == "form" %}{% qube_classes "choice" "qube-choice" "qube-choice-form" %}{% else %}{% qube_classes "choice" "qube-choice" %}{% endif %}" method="post" action="{{ choice.action_url }}" id="{{ choice.form_id }}" data-qube-choice="{{ choice.id }}" data-qube-choice-kind="{{ choice.kind }}"{% if choice.role %} data-qube-choice-role="{{ choice.role }}"{% endif %}{% if detached %} hidden{% endif %}>
   {% csrf_token %}
   <input type="hidden" name="choice" value="{{ choice.id }}">
+  {% if not detached %}
   {% for field in choice.fields %}{% include field.template %}{% endfor %}
-  <button type="submit" class="{% qube_classes choice.button_piece "qube-choice-button" %}" data-qube-button="{{ choice.style }}">
-    {{ choice.label }}
-    {% if choice.detail %}<span class="{% qube_classes "choice_detail" "qube-choice-detail" %}">{{ choice.detail }}</span>{% endif %}
-  </button>
+  {% if choice.kind == "form" %}
   {% if choice.description %}<p class="{% qube_classes "choice_description" "qube-choice-description" %}">{{ choice.description }}</p>{% endif %}
+  <div class="{% qube_classes "choice_actions" "qube-choice-actions" %}" data-qube-actions>
+    <div class="qube-choice-actions-start">
+      {% for exit_choice in exits %}{% if exit_choice.cancel %}{% include "qubesync/question/exit_button.html" %}{% endif %}{% endfor %}
+    </div>
+    <div class="qube-choice-actions-end" data-qube-actions-end>
+      {% for exit_choice in exits %}{% if not exit_choice.cancel %}{% include "qubesync/question/exit_button.html" %}{% endif %}{% endfor %}
+      {% include "qubesync/question/submit.html" %}
+    </div>
+  </div>
+  {% else %}
+  {% include "qubesync/question/submit.html" %}
+  {% if choice.description %}<p class="{% qube_classes "choice_description" "qube-choice-description" %}">{{ choice.description }}</p>{% endif %}
+  {% endif %}
+  {% endif %}
 </form>

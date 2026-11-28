@@ -76,7 +76,7 @@ def page(http, invoice, account):
 
 def shown_errors(http, invoice, account):
     """The messages the invoice page shows (the error a route left goes once)."""
-    return [html.unescape(text) for text in re.findall(r'<p class="qube-error" role="alert">([^<]*)</p>', page(http, invoice, account))]
+    return [html.unescape(text) for text in re.findall(r'<p class="qube-error" role="alert"(?: id="[^"]*")?>([^<]*)</p>', page(http, invoice, account))]
 
 
 # -- Onboarding ------------------------------------------------------------------------------
@@ -1017,7 +1017,7 @@ class TestQuestionTemplate:
         assert "An older question" not in shown
         assert "QuickBooks has no customer named exactly" in shown
         assert set(re.findall(r'<form class="qube-choice" method="post" action="([^"]+)"', shown)) == {action}
-        assert re.findall(r'name="choice" value="([^"]+)"', shown) == ["use:1", "use", "none", "cancel"]
+        assert re.findall(r'name="choice" value="([^"]+)"', shown) == ["use:1", "use", "use", "none", "cancel"]  # the record, its search box's slot, the box, the decline beside them, cancel
         assert 'data-qube-search="%s/search"' % action in shown
         assert 'data-qube-field="list_id"' in shown
         assert 'name="data[list_id]"' in shown
@@ -1209,7 +1209,7 @@ class TestRowsQuestion:
         shown = page(http, invoice, account)
 
         terms = parse(shown).find("select", name="data[terms]")
-        assert [(o["value"], o.words()) for o in terms.find_all("option")] == [("", ""), ("net30", "Net 30")]
+        assert [(o["value"], o.words()) for o in terms.find_all("option")] == [("", "Choose…"), ("net30", "Net 30")]
         assert "<script" not in shown  # the behaviour script is a file the layout includes
 
     def test_answers_with_each_rows_filled_asked_columns_by_row_key(self, http, account, invoice, run, client):

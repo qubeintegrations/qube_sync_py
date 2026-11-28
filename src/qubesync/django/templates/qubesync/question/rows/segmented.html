@@ -1,10 +1,10 @@
-{# A short list (field.options, at most three) on a record as a segmented control: radios posted as field.input_name. #}{% load qubesync %}
+{# A short list (field.options, at most three) on a record as a segmented control: radios posted as field.input_name; field.value (the column's default) starts checked. #}{% load qubesync %}
 <fieldset class="qube-segmented-field">
   <legend class="qube-visually-hidden">{{ field.label }}</legend>
   <div class="{% qube_classes "segmented" "qube-segmented" %}">
-    {% for option in field.options %}
+    {% for option, selected in field.option_rows %}
     <label class="{% qube_classes "segment" "qube-segment" %}">
-      <input type="radio" name="{{ field.input_name }}" value="{{ option.value }}"{% if field.required %} required{% endif %}{% if field.disabled %} disabled{% endif %} class="qube-segment-input qube-rows-input" data-qube-rows-input>
+      <input type="radio" name="{{ field.input_name }}" value="{{ option.value }}"{% if field.required %} required{% endif %}{% if selected %} checked{% endif %}{% if field.disabled %} disabled{% endif %} class="qube-segment-input qube-rows-input" data-qube-rows-input>
       <span>{{ option.label }}</span>
     </label>
     {% endfor %}

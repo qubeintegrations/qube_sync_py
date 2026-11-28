@@ -23,7 +23,6 @@
       {% endfor %}
     </fieldset>
   </header>
-  {% if storyboard.notice %}<p class="qube-storyboard-notice" role="status">{{ storyboard.notice }}</p>{% endif %}
   <div class="qube-storyboard-body">
     <nav class="qube-storyboard-nav" aria-label="Screens">
       {% for group in storyboard.nav %}
@@ -57,6 +56,8 @@
           {% with question=entry.question %}{% include "qubesync/question/question.html" %}{% endwith %}
           {% endif %}
         </div>
+        {#- Under the question, where the answer was given, so it's seen. -#}
+        {% if storyboard.single and storyboard.notice %}<p class="qube-storyboard-notice" role="status">{{ storyboard.notice }}</p>{% endif %}
         {% if entry.files %}
         <details class="qube-storyboard-files">
           <summary>Override files ({{ entry.files|length }})</summary>

@@ -58,7 +58,7 @@ UI_PIECES = (
     "question message details choice choice_detail choice_description field label input select checkbox "
     "button button_secondary search search_results search_result status summary detail error "
     "rows row row_header segmented segment row_fields use_for_all stall "
-    "picks pick pick_detail pick_action reason button_ghost choice_footer choice_divider"
+    "picks pick pick_detail pick_action reason button_ghost choice_footer choice_divider choice_actions"
 ).split()
 
 CONNECTION_TYPES = ("realtime", "standard")
@@ -310,7 +310,8 @@ def _messages(value):
 
     flat = flatten_messages(value)
     for key, text in flat.items():
-        if key not in MESSAGES:
+        # A plural key (question.use_for_all) takes a plain string too.
+        if key not in MESSAGES and key + ".other" not in MESSAGES:
             raise ValueError(
                 "qubesync.kit: messages has no key %r: it takes %s, in %s" % (key, ", ".join(sorted(MESSAGES)), CONFIG_FILE)
             )

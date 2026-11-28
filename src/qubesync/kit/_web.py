@@ -54,6 +54,8 @@ __all__ = [
     "RUNS_GOING",
     "DISCONNECT_NO_ANSWER",
     "ERROR_KEY",
+    "REFUSAL_KEY",
+    "back_with_refusal",
     "SIGNATURE_HEADER",
     "MAX_WEBHOOK_BODY",
     "receive",
@@ -97,6 +99,12 @@ DISCONNECT_NO_ANSWER = "errors.disconnect_unreachable"
 
 # Where an adapter keeps a Reply's error for the templates to show once (session key, cookie).
 ERROR_KEY = "qubesync_error"
+# Where it keeps a refused answer (token, choice, message, values), for its question to show with
+# what was typed. Only in a session: without one it keeps the message as the error.
+REFUSAL_KEY = "qubesync_refusal"
+# A refused answer's fields kept for the page to fill again: these types, this many characters.
+KEPT_TYPES = ("text", "number", "boolean", "select")
+KEPT_CHARACTERS = 1000
 
 # What to check, by the reason a webhook's signature was refused.
 SIGNATURE_HINTS = {
@@ -118,16 +126,19 @@ _MODELS = {RUN_KIND: RUN, CONNECTION_KIND: CONNECTION, REQUEST_KIND: QUEUED_REQU
 class Reply(object):
     """What a route answers: a status, and text, JSON or a redirect's location. error is a
     message for the page the redirect goes back to, which the adapter keeps for the templates
-    to show once; fallback is the Reply to answer when it can't keep it (no session)."""
+    to show once; fallback is the Reply to answer when it can't keep it (no session). refusal,
+    for a refused answer, is what its question shows (token, choice, message, values), which an
+    adapter with a session keeps in place of error (REFUSAL_KEY)."""
 
-    def __init__(self, status, text=None, json=None, location=None, error=None, fallback=None):
-        # type: (int, Optional[str], Any, Optional[str], Optional[str], Optional[Reply]) -> None
+    def __init__(self, status, text=None, json=None, location=None, error=None, fallback=None, refusal=None):
+        # type: (int, Optional[str], Any, Optional[str], Optional[str], Optional[Reply], Optional[Dict[str, Any]]) -> None
         self.status = status
         self.text = text
         self.json = json
         self.location = location
         self.error = error
         self.fallback = fallback
+        self.refusal = refusal
 
     def __repr__(self):
         return "<Reply %d%s>" % (self.status, " -> %s" % self.location if self.location else "")
@@ -465,7 +476,7 @@ def answer(request, run_id, form, referer=None, host=None):
             raise
         # A field QuBe Sync couldn't take: its errors.detail says which.
         if error.status == 422:
-            return back_with_error(refusal(error), 422, referer, host)
+            return back_with_refusal(question, picked, form, refusal(error), referer, host)
         asked.answered(question.get("token"), taken=True)
         return back_with_error(MOVED_ON, 409, referer, host)
     asked.answered(question.get("token"), taken=True, cancelling=_cancel(picked))
@@ -571,16 +582,17 @@ def back_with_error(message, status, referer=None, host=None):
 # -- The templates' context ------------------------------------------------------------------
 
 
-def question_context(record, operation, action_for, error=None):
-    # type: (Any, str, Callable[[Any], str], Optional[str]) -> Dict[str, Any]
+def question_context(record, operation, action_for, error=None, refusal=None):
+    # type: (Any, str, Callable[[Any], str], Optional[str], Optional[Dict[str, Any]]) -> Dict[str, Any]
     """What the question template (qubesync/question.html) reads: question, a QuestionView of
     the open question of record's latest run of operation (a slug), or None when it isn't
     asking; prompt (as QuBe Sync sent it), run, action (action_for(run), its question route)
-    and error (a message to show once). Raises ValueError for a slug none of your operations
+    and error (a message to show once). refusal is what a refused answer left (REFUSAL_KEY),
+    shown only on the question it was for. Raises ValueError for a slug none of your operations
     has."""
     _check_operation(operation)
     run = current_store().model(RUN).latest_for(record, operation)
-    question = QuestionView.from_run(run, action_for, error=error)
+    question = QuestionView.from_run(run, action_for, error=error, refusal=refusal if isinstance(refusal, dict) else None)
     if question is None:
         return {"question": None, "prompt": None, "run": run, "action": None, "error": error}
     return {"question": question, "prompt": question.prompt, "run": run, "action": question.action_url, "error": error}
@@ -700,6 +712,28 @@ def refusal(error):
     return t("errors.answer_refused")
 
 
+def back_with_refusal(question, picked, form, message, referer=None, host=None):
+    # type: (Dict[str, Any], Dict[str, Any], Mapping[str, Any], str, Optional[str], Optional[str]) -> Reply
+    """Back to the question with why it was refused and what was typed in its own simple fields
+    (not a search's pick or a rows field), when that fits a cookie session (KEPT_CHARACTERS)."""
+    from ._views import FieldView
+
+    values = {}  # type: Dict[str, str]
+    for field in picked.get("fields") or []:
+        if not isinstance(field, dict) or FieldView.type_of(field) not in KEPT_TYPES:
+            continue
+        name = str(field.get("name") or "")
+        text = form.get("data[%s]" % name)
+        if isinstance(text, str) and text:
+            values[name] = text
+    if sum(len(name) + len(text) for name, text in values.items()) > KEPT_CHARACTERS:
+        values = {}
+    kept = {"token": str(question.get("token") or ""), "choice": str(picked.get("id") or ""), "message": message, "values": values}
+    reply = back_with_error(message, 422, referer, host)
+    reply.refusal = kept
+    return reply
+
+
 def back(referer, host):
     # type: (Optional[str], Optional[str]) -> str
     """The page the request came from, when it's this app's; else /."""
@@ -749,7 +783,7 @@ def storyboard_search(key, args):
     screen = find(key)
     if screen is None:
         return Reply(404, json=[])
-    return Reply(200, json=matches(screen, args.get("field"), args.get("q")))
+    return Reply(200, json=matches(screen, args.get("field"), args.get("q"), args.get("row")))
 
 
 def storyboard_answer(key, screen_url):

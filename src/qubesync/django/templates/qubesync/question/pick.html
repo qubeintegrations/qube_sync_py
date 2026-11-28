@@ -1,13 +1,30 @@
-{# One pick (choice, a ChoiceView of kind "pick"): an option row, a form posting choice=<id>. #}{% load qubesync %}
-<form class="qube-choice qube-pick-form" method="post" action="{{ choice.action_url }}" role="listitem" data-qube-choice="{{ choice.id }}" data-qube-choice-kind="pick">
+{% comment %}
+One pick (choice, a ChoiceView of kind "pick"): an option row, a form posting choice=<id>. An
+offered record (choice.style set) ends in a "Use this one" button, its only target, described by
+the record's name. A choice about one record shows its title, lines and facts. A row without a
+style is a button whole. A search box's picked match (choice.slot) is hidden until the script
+fills it.
+{% endcomment %}{% load qubesync %}
+<form class="qube-choice qube-pick-form" method="post" action="{{ choice.action_url }}" role="listitem" data-qube-choice="{{ choice.id }}" data-qube-choice-kind="pick"{% if choice.role %} data-qube-choice-role="{{ choice.role }}"{% endif %}{% if choice.slot %} hidden{% endif %}>
   {% csrf_token %}
   <input type="hidden" name="choice" value="{{ choice.id }}">
-  <button type="submit" class="{% qube_classes "pick" "qube-pick" %}">
+  {% for name, value in choice.data.items %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+  {% if choice.style %}<div class="{% qube_classes "pick" "qube-pick" %}">{% else %}<button type="submit" class="{% qube_classes "pick" "qube-pick" %}">{% endif %}
     <span class="qube-pick-text">
-      <span class="qube-pick-label">{{ choice.label }}</span>
-      {% if choice.detail %}<span class="{% qube_classes "pick_detail" "qube-pick-detail" %}">{{ choice.detail }}</span>{% endif %}
+      <span class="qube-pick-label"{% if choice.style %} id="{{ choice.label_id }}"{% endif %}>{% firstof choice.title choice.label %}</span>
+      {% if choice.lines or choice.facts %}
+      {% for parts in choice.line_parts %}<span class="{% qube_classes "pick_detail" "qube-pick-detail" "qube-pick-line" %}">{% for part in parts %}<span class="qube-detail-part">{{ part }}</span>{% if not forloop.last %} {% endif %}{% endfor %}</span>{% endfor %}
+      {% if choice.facts %}<span class="qube-pick-facts">{% for fact in choice.facts %}<span class="qube-pick-fact"><span class="qube-pick-fact-label">{{ fact.label }}</span> {{ fact.value }}</span>{% endfor %}</span>{% endif %}
+      {% elif choice.detail or choice.slot %}
+      <span class="{% qube_classes "pick_detail" "qube-pick-detail" %}">{% for part in choice.detail_parts %}<span class="qube-detail-part">{{ part }}</span>{% if not forloop.last %} {% endif %}{% endfor %}</span>
+      {% endif %}
       {% if choice.description %}<span class="qube-pick-description">{{ choice.description }}</span>{% endif %}
     </span>
-    <span class="{% qube_classes "pick_action" "qube-pick-action" %}">{% qube_t "question.use_pick" %}</span>
+  {% if choice.style %}
+    <button type="submit" class="{% qube_classes choice.button_piece "qube-pick-action" "qube-choice-button" %}" data-qube-button="{{ choice.style }}" data-qube-offered="{{ choice.style }}" aria-describedby="{{ choice.label_id }}">{% if choice.action %}{{ choice.action }}{% else %}{% qube_t "question.use_pick" %}{% endif %}</button>
+  </div>
+  {% else %}
+    <span class="{% qube_classes "pick_action" "qube-pick-action" %}">{% if choice.action %}{{ choice.action }}{% else %}{% qube_t "question.use_pick" %}{% endif %}</span>
   </button>
+  {% endif %}
 </form>
