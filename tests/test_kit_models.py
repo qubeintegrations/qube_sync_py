@@ -1432,3 +1432,95 @@ class TestLooksStuck:
         run = world.quiet(world.run(invoice, connection, **fields), 11 * 60)
 
         assert not run.looks_stuck()
+
+
+# -- The review's gaps: run endings, errors, refusals, starts -----------------------------------
+
+
+class TestRunEndings:
+    def test_keeps_the_headline_clears_cancel_url_and_reads_an_outcome_with_errors(self, world, invoice, connection, run):
+        run = world.update(run, revision=1, cancel_url="https://qube.example/cancel")
+        body = run_body("workflow_run.completed", run, {"outcome": "pushed_with_errors", "headline": "Pushed 3 of 4.", "revision": 9})
+
+        run = deliver(world, "run", run, body)
+
+        assert (run.headline, run.cancel_url, run.state) == ("Pushed 3 of 4.", None, "completed")
+        assert run.with_errors()
+        assert run.summary_text == "Done, but some didn't go through"
+        view = kit.RunStatusView.from_sync(kit.SyncStatus.latest(invoice, "create_invoice"), lambda r: "/retry")
+        assert "qube-run-with-errors" in view.css_class.split()
+        assert view.headline == "Pushed 3 of 4."
+
+    def test_a_headline_isnt_shown_beside_a_reason(self, world, invoice, connection, run):
+        run = world.update(run, revision=1)
+        deliver(world, "run", run, run_body("workflow_run.failed", run, {"headline": "It failed.", "revision": 9}))
+
+        view = kit.RunStatusView.from_sync(kit.SyncStatus.latest(invoice, "create_invoice"), lambda r: "/retry")
+        assert view.reason is not None and view.headline is None
+
+
+class TestErrorMessages:
+    def test_reads_an_error_kept_as_a_sentence(self, world, run):
+        run = world.update(run, state="failed", error="the customer is inactive")
+        assert run.error_message == "the customer is inactive"
+        assert run.error_detail is None
+
+    def test_says_what_to_do_from_the_hint_before_the_detail(self, world, run):
+        run = world.update(run, state="failed", error={"message": "Inactive", "hint": "Make it active.", "detail": "older"})
+        assert (run.error_message, run.error_detail) == ("Inactive", "Make it active.")
+
+
+class TestRefusedStarts:
+    @pytest.mark.parametrize("errors,message", [
+        ("isn't one of this app's workflows", "isn't one of this app's workflows"),
+        ({"code": "bad_input", "detail": "ref_number is too long"}, "ref_number is too long"),
+        ([{"path": "params.ref_number", "message": "is too long"}, "and more"], "params.ref_number: is too long; and more"),
+        ({"ref_number": ["is too long", "is taken"]}, "ref number is too long, is taken"),
+    ])
+    def test_keeps_a_sentence_from_each_shape_of_refusal(self, world, invoice, connection, client, errors, message):
+        client.raises["start_run"] = api_error(422, errors)
+
+        with pytest.raises(kit.APIError):
+            CreateInvoice.start(invoice, connection)
+        assert world.all(world.Run)[-1].error["message"] == message
+
+    def test_keeps_error_a_sentence_too_and_says_it_couldnt_be_sent_for_an_empty_body(self, world, invoice, connection, client):
+        client.raises["start_run"] = kit.APIError(400, body=json.dumps({"error": "Bad request"}), errors=None)
+        with pytest.raises(kit.APIError):
+            CreateInvoice.start(invoice, connection)
+        assert world.all(world.Run)[-1].error["message"] == "Bad request"
+
+        client.raises["start_run"] = kit.APIError(400, body="", errors=None)
+        world.update(world.all(world.Run)[-1], state="failed")
+        with pytest.raises(kit.APIError):
+            CreateInvoice.start(invoice, connection)
+        assert world.all(world.Run)[-1].error["message"] == "it couldn't be sent"
+
+    def test_takes_the_run_url_from_a_workflow_runs_self_link(self, world, invoice, connection, client):
+        client.returns["start_run"] = {"id": "run-q-1", "state": "running", "links": {"self": "https://q/runs/1", "cancel": "https://q/c"}}
+
+        run = CreateInvoice.start(invoice, connection)
+
+        assert (run.run_url, run.cancel_url) == ("https://q/runs/1", "https://q/c")
+
+    def test_retry_start_sends_a_realtime_required_run_again_and_refuses_while_standard(self, world, invoice, connection, client):
+        run = world.run(invoice, connection, state="realtime_required", error={"code": "realtime_required"}, input={"a": 1})
+        connection = world.update(connection, connection_type="standard")
+        run = world.reload(run)
+        with pytest.raises(kit.RealtimeRequired, match="is standard"):
+            run.retry_start()
+        assert client.called("start_run") == []
+
+        world.update(connection, connection_type="realtime")
+        run = world.reload(run).retry_start()
+        assert (run.state, run.error, run.qube_run_id) == ("running", None, "run-q-1")
+
+
+class TestSlot:
+    def test_a_search_boxs_slot_has_no_detail_to_print(self):
+        prompt = {"token": "t", "message": "?", "choices": [
+            {"id": "use:1", "label": "Riverbend", "role": "pick", "fields": []},
+            {"id": "use", "label": "Use this one", "role": "search", "fields": [{"name": "list_id", "type": "record"}]},
+        ]}
+        slot = kit.QuestionView(prompt, action_url="/q", search_url="/q/s").picks[1]
+        assert slot.slot and slot.detail_parts() == []

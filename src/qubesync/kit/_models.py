@@ -478,7 +478,7 @@ class ConnectionMixin(object):
             row.name = row.review_name
         row.review_since = None
         row.review_name = None
-        self._kit_store.save(row)
+        self._kit_store.save(row, fields=["name", "review_since", "review_name"])
         return row
 
     def reject_link(self, link):
@@ -489,7 +489,7 @@ class ConnectionMixin(object):
         row.review_since = None
         row.review_name = None
         row.missing_since = self._kit_store.now()
-        self._kit_store.save(row)
+        self._kit_store.save(row, fields=["review_since", "review_name", "missing_since"])
         return row
 
     def check_stale_links(self):

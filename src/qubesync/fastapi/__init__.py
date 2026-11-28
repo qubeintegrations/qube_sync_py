@@ -50,8 +50,12 @@ try:
 except ImportError as error:  # pragma: no cover
     raise ImportError('qubesync.fastapi needs FastAPI: pip install "qubesync[fastapi]"') from error
 
+import hashlib
+import hmac
 import json
 import os
+import threading
+import time
 from collections import namedtuple
 from typing import Any, Dict, Optional, Sequence
 from urllib.parse import quote, unquote, urlparse
@@ -101,6 +105,8 @@ def _response(reply, request=None):
     # type: (kit.Reply, Optional[Request]) -> Response
     if reply.location is not None:
         redirect = RedirectResponse(reply.location, status_code=reply.status)
+        if request is not None and request.cookies.get(kit.REFUSAL_KEY):
+            redirect.delete_cookie(kit.REFUSAL_KEY, path="/")  # read by the page this came from
         if reply.refusal is not None:
             _keep_refusal(request, redirect, reply.refusal)  # its question shows it, with what was typed
         elif reply.error is not None:
@@ -150,28 +156,84 @@ def _keep_error(request, response, message):
 REFUSAL_COOKIE_BYTES = 3800
 
 
+def _refusal_key():
+    # type: () -> Optional[bytes]
+    # The key a refusal cookie is signed with: the webhook secret (the newest, while one rotates).
+    secret = kit.settings().get("webhook_secret")
+    if isinstance(secret, (list, tuple)):
+        secret = secret[0] if secret else None
+    return secret.encode("utf-8") if isinstance(secret, str) and secret else None
+
+
+def _sign(text, key):
+    # type: (str, bytes) -> str
+    return hmac.new(key, text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def _keep_refusal(request, response, refusal):
     # type: (Optional[Request], Response, Dict[str, Any]) -> None
     if _has_session(request):
         request.session[kit.REFUSAL_KEY] = refusal
         return
-    # Without sessions, in the error cookie as JSON, which take_error tells from a message.
-    text = quote(json.dumps({"refusal": refusal}))
-    if len(text) > REFUSAL_COOKIE_BYTES:
-        text = quote(json.dumps({"refusal": dict(refusal, values={})}))
-    response.set_cookie(kit.ERROR_KEY, text, max_age=ERROR_COOKIE_SECONDS, path="/", samesite="lax")
+    key = _refusal_key()
+    if key is None:
+        _keep_error(request, response, refusal["message"])
+        return
+    # Without sessions: a cookie of its own, signed and HttpOnly, gone in a minute or on the next
+    # of the kit's routes.
+    body = json.dumps(refusal, separators=(",", ":"))
+    if len(quote(body)) > REFUSAL_COOKIE_BYTES:
+        body = json.dumps(dict(refusal, values={}), separators=(",", ":"))
+    response.set_cookie(
+        kit.REFUSAL_KEY,
+        quote("%s.%s" % (_sign(body, key), body)),
+        max_age=ERROR_COOKIE_SECONDS,
+        path="/",
+        samesite="lax",
+        httponly=True,
+    )
 
 
-def _take_refusal(request):
-    # type: (Request) -> Dict[str, Any]
-    # The refused answer a route left, once per page, for the question (take_error found it in
-    # the cookie, whichever template came first).
-    take_error(request)
-    if _has_session(request):
-        return {"refusal": request.session.pop(kit.REFUSAL_KEY, None)}
-    refusal = getattr(request.state, "qubesync_refusal", None)
-    request.state.qubesync_refusal = None
-    return {"refusal": refusal, "clear_cookie": kit.ERROR_KEY if refusal else None}
+# The refusal cookies a page has shown, by signature: an HttpOnly cookie can't be cleared from the
+# page, so this process won't show one twice (another worker may, until it expires or the next of
+# the kit's routes deletes it).
+_SHOWN_REFUSALS = {}  # type: Dict[str, float]
+_SHOWN_LOCK = threading.Lock()
+
+
+def _cookie_refusal(request):
+    # type: (Request) -> Optional[Dict[str, Any]]
+    # The refusal cookie's, when its signature checks out and no page here has shown it.
+    text = request.cookies.get(kit.REFUSAL_KEY)
+    key = _refusal_key()
+    if not text or key is None:
+        return None
+    signature, _, body = unquote(text).partition(".")
+    if not hmac.compare_digest(signature, _sign(body, key)):
+        return None
+    with _SHOWN_LOCK:
+        if signature in _SHOWN_REFUSALS:
+            return None
+    try:
+        kept = json.loads(body)
+    except ValueError:
+        return None
+    refusal = kit.kept_refusal(kept)
+    if refusal is not None:
+        request.state.qubesync_refusal_signature = signature
+    return refusal
+
+
+def _shown_refusal(request):
+    # type: (Request) -> None
+    signature = getattr(request.state, "qubesync_refusal_signature", None)
+    if not signature:
+        return
+    now = time.time()
+    with _SHOWN_LOCK:
+        for old in [k for k, at in _SHOWN_REFUSALS.items() if now - at > ERROR_COOKIE_SECONDS * 2]:
+            del _SHOWN_REFUSALS[old]
+        _SHOWN_REFUSALS[signature] = now
 
 
 def redirect_back(request, error=None):
@@ -205,16 +267,7 @@ def take_error(request):
     message = request.cookies.get(kit.ERROR_KEY)
     if not message:
         return {"error": None}
-    message = unquote(message)
-    if message.startswith("{"):
-        try:
-            kept = json.loads(message)
-        except ValueError:
-            kept = None
-        if isinstance(kept, dict) and isinstance(kept.get("refusal"), dict):
-            request.state.qubesync_refusal = kept["refusal"]  # for the question, which clears the cookie
-            return {"error": None}
-    return {"error": message, "clear_cookie": kit.ERROR_KEY}
+    return {"error": unquote(message), "clear_cookie": kit.ERROR_KEY}
 
 
 def _production(request):
@@ -412,11 +465,14 @@ def question_context(request, record, operation):
     latest run of operation (a slug), if it's asking, where it's answered, and the message a
     route left (take_error)."""
     shown = take_error(request)
-    refused = _take_refusal(request)
-    values = kit.question_context(
-        record, operation, lambda run: _path(request, "qubesync_question", run), error=shown["error"], refusal=refused["refusal"]
-    )
-    values["clear_cookie"] = shown.get("clear_cookie") or refused.get("clear_cookie")
+    action_for = lambda run: _path(request, "qubesync_question", run)  # noqa: E731
+    if _has_session(request):
+        values = kit.question_context_kept(record, operation, action_for, error=shown["error"], session=request.session)
+    else:
+        values = kit.question_context(record, operation, action_for, error=shown["error"], refusal=_cookie_refusal(request))
+        if values["question"] is not None and values["question"].refused_choice is not None:
+            _shown_refusal(request)
+    values["clear_cookie"] = shown.get("clear_cookie")
     return values
 
 

@@ -154,6 +154,12 @@ def sync_status(record, operation, connection=None):
     return kit.SyncStatus.latest(record, operation)
 
 
+def _session_or_none():
+    # type: () -> Any
+    # A NullSession (no SECRET_KEY) holds nothing; reading it is fine, writing raises.
+    return session if has_request_context() else None
+
+
 def take_refusal():
     # type: () -> Any
     """A refused answer a route left in the session, removed: its question shows it once."""
@@ -393,12 +399,12 @@ def question_context(record, operation):
     """What qubesync/question.html reads, for the record's page: the open question of record's
     latest run of operation (a slug), if it's asking, where it's answered, and the session's
     message (taken)."""
-    return kit.question_context(
+    return kit.question_context_kept(
         record,
         operation,
         lambda run: url_for("qubesync_questions.question", id=run.id),
         error=take_error(),
-        refusal=take_refusal(),
+        session=_session_or_none(),
     )
 
 

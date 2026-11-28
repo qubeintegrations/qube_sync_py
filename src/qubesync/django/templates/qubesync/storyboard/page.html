@@ -1,4 +1,4 @@
-{% load qubesync %}{% comment %}
+{% autoescape on %}{% load qubesync %}{% comment %}
 The storyboard's own page, when the storyboard_layout setting names none.
 {% endcomment %}<!doctype html>
 <html lang="en">
@@ -12,4 +12,4 @@ The storyboard's own page, when the storyboard_layout setting names none.
 <body>
 {% block content %}{% endblock %}
 </body>
-</html>
+</html>{% endautoescape %}

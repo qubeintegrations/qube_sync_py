@@ -333,7 +333,11 @@ class ChoiceView(object):
         # type: (Optional[str]) -> List[str]
         """A text's parts (QuBe Sync joins them with " · "), each but the last ending in " ·", so
         a line breaks between parts and never starts with the separator. The detail's by default."""
-        parts = str(self.detail if text is None else text or "").split(" · ")
+        source = self.detail if text is None else text
+        source = "" if source is None else str(source)
+        if not source:
+            return []
+        parts = source.split(" · ")
         return [part + " ·" if n < len(parts) - 1 else part for n, part in enumerate(parts)]
 
     @property

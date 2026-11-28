@@ -1,5 +1,5 @@
-{# A form after a promoted row (question.disclosed: a name clash's rename), behind "or <its label>…". A refused answer for it opens it. #}{% load qubesync %}
+{% autoescape on %}{# A form after a promoted row (question.disclosed: a name clash's rename), behind "or <its label>…". A refused answer for it opens it. #}{% load qubesync %}
 <details class="qube-choice-disclosure" data-qube-disclosure{% if choice.refused %} open{% endif %}>
   <summary class="{% qube_classes "button_ghost" "qube-choice-button" %}" data-qube-button="ghost">{{ choice.disclose_text }}</summary>
   {% include "qubesync/question/choice.html" with exits=None detached=False %}
-</details>
+</details>{% endautoescape %}

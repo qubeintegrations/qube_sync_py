@@ -280,6 +280,11 @@ class TestCompanyFile:
         assert client.called("update_connection") == [("update_connection", (QUBE_ID,), {"webhook_url": connection.webhook_url})]
         assert (response.status, response.location) == (303, self.COMPANY_FILE)
 
+    def test_falls_back_to_the_onboarding_link_when_quickbooks_sync_gives_no_company_file_link(self, http, account, connection, client):
+        response = http.post("/quickbooks/connections/%s/company_file" % connection.id, account=account)
+
+        assert (response.status, response.location) == (303, ONBOARDING)
+
     def test_answers_404_for_a_simulated_one_one_quickbooks_sync_never_made_and_another_accounts(self, http, world, account, connection, client):
         simulated = world.update(world.connection(account, qube_id="conn-q-sim"), connection_type="simulated")
         unmade = world.connection(account, qube_id=None, status="pending")
@@ -302,8 +307,10 @@ class TestCompanyFile:
         shown = http.get("/connections/%s" % connection.id, account=account).text
         assert "Set up QuickBooks again" in shown and "company_file" not in shown
 
-        world.update(connection, status="pending")
-        assert "qube-manage-connection" not in http.get("/connections/%s" % connection.id, account=account).text
+        for status, shown_or_not in (("stalled", True), ("setup_cancelled", False), ("pending", False)):
+            world.update(connection, status=status, connection_type="realtime")
+            text = http.get("/connections/%s" % connection.id, account=account).text
+            assert ("qube-manage-connection" in text) is shown_or_not, status
 
 
 class TestDisconnect:
@@ -333,6 +340,14 @@ class TestDisconnect:
         assert world.count(world.Connection, id=connection.id) == 0
         assert world.count(world.Run, id=run.id) == 0
         assert ConnectionEvents.calls == [("disconnected", connection.id, True)]
+
+    def test_disconnects_one_whose_only_run_waits_for_an_upgrade_to_realtime(self, http, world, account, connection, client):
+        world.run(world.invoice(account), connection, state="realtime_required")
+
+        response = self.disconnect(http, connection, account)
+
+        assert response.status == 303
+        assert world.count(world.Connection, id=connection.id) == 0
 
     def test_counts_a_connection_already_gone_at_quickbooks_sync_as_gone(self, http, world, account, connection, client):
         client.raises["delete_connection"] = api_error(404, {"code": "not_found"})
@@ -657,6 +672,23 @@ class TestAnswer:
         run = world.reload(run)
         assert (run.state, run.question) == ("running", None)
 
+    def test_reads_as_running_after_a_400_not_awaiting_input(self, http, world, account, invoice, run, client):
+        run = world.update(run, state="awaiting_input")
+        client.raises["answer"] = api_error(400, {"code": "not_awaiting_input"})
+
+        self.answer(http, run, {"choice": "use:1"}, account, invoice)
+
+        run = world.reload(run)
+        assert (run.state, run.question) == ("running", None)
+
+    def test_takes_a_choice_with_the_id_cancel_as_a_cancel_without_roles(self, http, world, account, invoice, run, client):
+        question = dict(QUESTION, choices=QUESTION["choices"] + [{"id": "cancel", "label": "Cancel", "fields": []}])
+        run = world.update(run, state="awaiting_input", question=question)
+
+        self.answer(http, run, {"choice": "cancel"}, account, invoice)
+
+        assert world.reload(run).state == "cancelling"
+
     def test_reads_cancelling_after_a_cancel_until_the_next_event(self, http, world, account, invoice, run, client):
         question = dict(QUESTION, choices=QUESTION["choices"] + [{"id": "stop", "label": "Cancel", "role": "cancel", "fields": []}])
         run = world.update(run, state="awaiting_input", question=question)
@@ -814,6 +846,12 @@ class TestSearch:
             assert (response.status, response.json()) == (200, [])
         assert client.called("search") == []
 
+    def test_browses_the_lists_first_records_for_an_empty_q(self, http, account, run, client):
+        response = self.search(http, run, "", account)
+
+        assert response.status == 200
+        assert client.called("search") == [("search", (SEARCH,), {"field": "list_id", "q": "", "row": None})]
+
     def test_answers_409_when_the_question_has_no_search_link(self, http, world, account, run):
         run = world.update(run, links={"decisions": DECISIONS})
 
@@ -886,6 +924,24 @@ class TestRetryStart:
         client.raises["start_run"] = api_error(422, {"detail": "bad"})
         assert self.retry(http, run, account, invoice).status == 303
         assert world.reload(run).state == "failed"
+
+    def test_sends_a_start_refused_as_realtime_required_again_once_upgraded(self, http, world, account, invoice, run, client):
+        run = world.update(run, state="realtime_required", error={"code": "realtime_required", "detail": "Upgrade it."})
+        client.returns["start_run"] = {"id": "run-q-1", "state": "running"}
+
+        assert self.retry(http, run, account, invoice).status == 303
+
+        assert client.called("start_run")[0][2]["reference"] == run.reference
+        run = world.reload(run)
+        assert (run.state, run.error, run.qube_run_id) == ("running", None, "run-q-1")
+
+    def test_sends_nothing_for_a_realtime_required_run_while_still_standard(self, http, world, account, invoice, run, client):
+        run = world.update(run, state="realtime_required")
+        world.update(run.connection, connection_type="standard")
+
+        assert self.retry(http, run, account, invoice).status == 303
+        assert client.called("start_run") == []
+        assert world.reload(run).state == "realtime_required"
 
     def test_goes_back_saying_so_for_a_run_that_isnt_starting(self, http, world, account, invoice, run, client):
         run = world.update(run, state="running")

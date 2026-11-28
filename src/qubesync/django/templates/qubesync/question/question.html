@@ -1,4 +1,4 @@
-{% comment %}
+{% autoescape on %}{% comment %}
 A question (question, a QuestionView): a refusal, its message, what it's about, then its choices
 by kind: the picks (option rows), a search box under offered records (question.searches), a
 decline beside them (question.alongside), each form choice ("or" between), the forms behind "or
@@ -31,4 +31,4 @@ forms shows its choices in one row. data-qube-button-*-class are the script's.
     {% include "qubesync/question/footer.html" %}
     {% endif %}
   </div>
-</section>
+</section>{% endautoescape %}

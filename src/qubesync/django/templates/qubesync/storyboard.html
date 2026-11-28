@@ -6,7 +6,7 @@ and the files to override for it. It fills the block content of layout (the stor
 setting), else of qubesync/storyboard/page.html. Its styles are the opt-in stylesheet's, all
 under .qube-storyboard.
 {% endcomment %}
-{% block content %}
+{% block content %}{% autoescape on %}
 <div class="qube-storyboard" id="qube-storyboard">
   <header class="qube-storyboard-header">
     <div>
@@ -71,4 +71,4 @@ under .qube-storyboard.
     </div>
   </div>
 </div>
-{% endblock %}
+{% endautoescape %}{% endblock %}

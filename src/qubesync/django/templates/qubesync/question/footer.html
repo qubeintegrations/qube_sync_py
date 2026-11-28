@@ -1,4 +1,4 @@
-{# The exits (question.exits) in one row: cancel at the start, the rest (decline and the like) at the end. In a plain question every choice, the first primary. #}{% load qubesync %}
+{% autoescape on %}{# The exits (question.exits) in one row: cancel at the start, the rest (decline and the like) at the end. In a plain question every choice, the first primary. #}{% load qubesync %}
 <div class="{% qube_classes "choice_footer" "qube-choice-footer" %}"{% if question.plain %} data-qube-plain{% endif %}>
   <div class="qube-choice-footer-start">
     {% for choice in question.exits %}{% if choice.cancel %}{% include "qubesync/question/choice.html" with exits=None detached=False %}{% endif %}{% endfor %}
@@ -6,4 +6,4 @@
   <div class="qube-choice-footer-end">
     {% for choice in question.exits %}{% if not choice.cancel %}{% include "qubesync/question/choice.html" with exits=None detached=False %}{% endif %}{% endfor %}
   </div>
-</div>
+</div>{% endautoescape %}

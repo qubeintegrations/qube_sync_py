@@ -1,4 +1,4 @@
-{% comment %}
+{% autoescape on %}{% comment %}
 A record field: what the user types is looked up at field.search_url (GET ?field=&q=&row=,
 answering [{value, label, detail}]), and the match they pick fills the hidden input posted as
 field.input_name. The behaviour script keys on the data-qube-* attributes; the box's
@@ -10,4 +10,4 @@ records (field.inline) it says "Search QuickBooks…" and isn't required.
   <input type="hidden" name="{{ field.input_name }}"{% if field.disabled %} disabled{% endif %} class="qube-search-value{% if field.cell %} qube-rows-input{% endif %}"{% if field.cell %} data-qube-rows-input{% endif %} data-qube-search-value>
   <div class="{% qube_classes "search_results" "qube-search-results" %}" data-qube-search-results aria-live="polite"></div>
 </div>{% endqube_capture %}
-{% include "qubesync/question/field.html" %}
+{% include "qubesync/question/field.html" %}{% endautoescape %}

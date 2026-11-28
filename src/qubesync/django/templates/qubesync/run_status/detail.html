@@ -1,4 +1,4 @@
-{# Why it failed or was cancelled (run_status.reason), then what to do about it (detail), or what an ended run did (headline). #}{% load qubesync %}
+{% autoescape on %}{# Why it failed or was cancelled (run_status.reason), then what to do about it (detail), or what an ended run did (headline). #}{% load qubesync %}
 {% if run_status.headline %}<p class="{% qube_classes "reason" "qube-run-headline" %}">{{ run_status.headline }}</p>{% endif %}
 {% if run_status.reason %}<p class="{% qube_classes "reason" "qube-run-reason" %}">{{ run_status.reason }}</p>{% endif %}
-{% if run_status.detail %}<p class="{% qube_classes "detail" "qube-run-error-detail" %}">{{ run_status.detail }}</p>{% endif %}
+{% if run_status.detail %}<p class="{% qube_classes "detail" "qube-run-error-detail" %}">{{ run_status.detail }}</p>{% endif %}{% endautoescape %}

@@ -1,4 +1,4 @@
-{% comment %}
+{% autoescape on %}{% comment %}
 One pick (choice, a ChoiceView of kind "pick"): an option row, a form posting choice=<id>. An
 offered record (choice.style set) ends in a "Use this one" button, its only target, described by
 the record's name. A choice about one record shows its title, lines and facts. A row without a
@@ -27,4 +27,4 @@ fills it.
     <span class="{% qube_classes "pick_action" "qube-pick-action" %}">{% if choice.action %}{{ choice.action }}{% else %}{% qube_t "question.use_pick" %}{% endif %}</span>
   </button>
   {% endif %}
-</form>
+</form>{% endautoescape %}

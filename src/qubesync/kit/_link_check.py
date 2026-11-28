@@ -168,7 +168,7 @@ class LinkCheck(Request):
             for link in rows:
                 link.stale_since = None
                 link.missing_since = now
-                store.save(link)
+                store.save(link, fields=["stale_since", "missing_since"])
         if rows:
             LinkCheck._report(connection, kind, {"relinked": [], "review": [], "missing": rows})
 
@@ -323,7 +323,8 @@ class LinkCheck(Request):
         result = {"relinked": [], "review": [], "missing": []}  # type: Dict[str, List[Any]]
         now = store.now()
         for qb_id in asked:
-            link = store.first(QUICKBOOKS_RECORD, qb_id=qb_id, **self._kind_filters(connection))
+            # Under its row lock, so a run linking it at the same moment isn't reverted.
+            link = store.first(QUICKBOOKS_RECORD, lock=True, qb_id=qb_id, **self._kind_filters(connection))
             if link is None:
                 continue  # settled already: a redelivery, or linked again by a run since
             record = found.get(qb_id)
@@ -332,7 +333,7 @@ class LinkCheck(Request):
             else:
                 link.stale_since = None
                 link.missing_since = now
-                store.save(link)
+                store.save(link, fields=["stale_since", "missing_since"])
                 result["missing"].append(link)
         return result
 
@@ -371,12 +372,12 @@ class LinkCheck(Request):
             link.edit_sequence = str(record["edit_sequence"])
         if link.name is None or _normal(link.name) == _normal(theirs):
             link.missing_since = None
-            store.save(link)
+            store.save(link, fields=["stale_since", "missing_since", "edit_sequence"])
             result["relinked"].append(link)
         else:
             link.review_since = store.now()
             link.review_name = "" if theirs is None else str(theirs)
-            store.save(link)
+            store.save(link, fields=["stale_since", "review_since", "review_name", "edit_sequence"])
             result["review"].append(
                 {"link": link, "record": link.record, "old_name": link.name, "new_name": link.review_name}
             )

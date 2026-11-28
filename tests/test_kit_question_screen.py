@@ -5,6 +5,7 @@ spec/requests/offered_records_spec.rb, question_partial_spec.rb, rows_question_s
 questions_spec.rb."""
 import copy
 import json
+import time
 
 import pytest
 
@@ -363,6 +364,54 @@ def test_back_with_refusal_keeps_only_simple_fields_within_the_limit():
     ]}
     reply = kit.back_with_refusal(question, picked, {"data[name]": "Lone Star", "data[list_id]": "8000", "data[count]": ""}, "No.")
 
+    assert isinstance(reply.refusal.pop("at"), int)  # a stale one is dropped
     assert reply.refusal == {"token": "tok", "choice": "add", "message": "No.", "values": {"name": "Lone Star"}}
     assert (reply.status, reply.error, reply.fallback.status) == (303, "No.", 422)
     assert json.loads(json.dumps(reply.refusal)) == reply.refusal  # it fits a JSON session
+
+
+class TestRefusalKeeping:
+    def test_a_refusal_waits_for_the_question_it_was_for_on_a_page_with_another(self, world, account):
+        connection = world.connection(account) if not world.all(world.Connection) else world.all(world.Connection)[0]
+        first, second = world.invoice(account, number="1"), world.invoice(account, number="2")
+        world.run(first, connection, question=dict(QUESTION, token="other"), links={"decisions": DECISIONS})
+        world.run(second, connection, question=QUESTION, links={"decisions": DECISIONS})
+        session = {kit.REFUSAL_KEY: {"token": "tok", "choice": "add", "message": "No.", "values": {"name": "x"}, "at": int(time.time())}}
+
+        shown = kit.question_context_kept(first, "create_invoice", lambda run: "/q", session=session)
+        assert shown["question"].error is None and kit.REFUSAL_KEY in session  # another question: left alone
+
+        shown = kit.question_context_kept(second, "create_invoice", lambda run: "/q", session=session)
+        assert shown["question"].error == "No." and kit.REFUSAL_KEY not in session  # its own: taken
+
+    def test_drops_a_refusal_no_page_showed_in_time(self, world, account, invoice):
+        world.run(invoice, world.connection(account), question=QUESTION, links={"decisions": DECISIONS})
+        session = {kit.REFUSAL_KEY: {"token": "tok", "choice": "add", "message": "No.", "values": {}, "at": int(time.time()) - 3600}}
+
+        shown = kit.question_context_kept(invoice, "create_invoice", lambda run: "/q", session=session)
+        assert shown["question"].error is None and kit.REFUSAL_KEY not in session
+
+
+class TestFastAPIRefusalCookie:
+    @pytest.fixture
+    def app(self, kit_reset):
+        return make_driver("fastapi")
+
+    def test_is_http_only_and_ignored_when_tampered_with(self, http, world, account, invoice, client):
+        run = world.run(invoice, world.connection(account), question=QUESTION, links={"decisions": DECISIONS})
+        client.raises["answer"] = api_error(422, {"detail": "bad"})
+
+        response = answer(http, run, invoice, account, {"choice": "add", "data[name]": "Lone Star"})
+        cookie = response.headers["set-cookie"]
+        assert cookie.startswith(kit.REFUSAL_KEY + "=") and "httponly" in cookie.lower()
+
+        signed = http.client.cookies.get(kit.REFUSAL_KEY)
+        tampered = signed.replace("Lone%20Star", "Evil")
+        assert tampered != signed
+        http.client.cookies.clear()
+        http.client.cookies.set(kit.REFUSAL_KEY, tampered)
+        assert page(http, invoice, account).find(class_="qube-error") is None
+        http.client.cookies.clear()
+        http.client.cookies.set(kit.REFUSAL_KEY, signed)
+        assert page(http, invoice, account).find(class_="qube-error").words() == "That answer couldn't be used: bad"
+        assert page(http, invoice, account).find(class_="qube-error") is None  # once

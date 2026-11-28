@@ -87,12 +87,14 @@ def question_context(record, operation, request=None):
     """
     from django.urls import reverse
 
-    return _question_context(
+    from ..kit import question_context_kept
+
+    return question_context_kept(
         record,
         operation,
         lambda run: reverse("qubesync:question", args=[run.pk]),
         error=take_error(request),
-        refusal=take_refusal(request),
+        session=getattr(request, "session", None),
     )
 
 
@@ -126,7 +128,8 @@ def take_error(request):
 def take_refusal(request):
     # type: (Any) -> Any
     """A refused answer a route left in request's session (token, choice, message, values),
-    removed: its question shows it once."""
+    removed. question_context takes it only for the question it was for; this is for your own
+    markup."""
     session = getattr(request, "session", None)
     if session is None:
         return None

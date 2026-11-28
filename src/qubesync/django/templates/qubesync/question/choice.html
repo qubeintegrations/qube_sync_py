@@ -1,4 +1,4 @@
-{% comment %}
+{% autoescape on %}{% comment %}
 One choice (choice, a ChoiceView): a form posting choice=<id> and data[...] for its fields, with
 your CSRF token. Its button is choice.style's ("primary", "secondary" or "ghost"), with that
 ui_classes piece (choice.button_piece). A form choice ends in its button row
@@ -26,4 +26,4 @@ ui_classes piece (choice.button_piece). A form choice ends in its button row
   {% if choice.description %}<p class="{% qube_classes "choice_description" "qube-choice-description" %}">{{ choice.description }}</p>{% endif %}
   {% endif %}
   {% endif %}
-</form>
+</form>{% endautoescape %}

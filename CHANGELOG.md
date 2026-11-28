@@ -103,10 +103,30 @@ without the migration every sync fails.
   - the storyboard: samples carry roles and QuBe Sync's current wording, the refusal screen keeps
     what was typed, a rows field's search returns only the row's kind, and the "nothing was sent"
     notice shows under the question answered.
-  An override of `question.html`, `choice.html`, `pick.html`, `footer.html` or `field.html`
-  copied from 0.4.0 still renders, but keeps the old layout; an override of `pick.html` must
-  render `choice.data` and hide `choice.slot`. Styles keyed on `button.qube-pick` for an offered
-  record need `.qube-pick`.
+  **An override of `question/question.html` copied from 0.4.0 must be updated:** it renders only
+  `question.picks`, `question.forms` and `question.exits`, which no longer hold the search under
+  offered records (`question.searches`), the decline beside them (`question.alongside`) or the
+  form behind a name clash's disclosure (`question.disclosed`), so it drops them (no search box
+  on a near match, no "None of these" on a fixed list, no rename form on a name clash). Copy the
+  new piece and redo your changes on it. An override of `pick.html` must render `choice.data`
+  and hide `choice.slot`; an override of `choice.html` or `footer.html` copied from 0.4.0 keeps
+  the old button layout. Styles keyed on `button.qube-pick` for an offered record need
+  `.qube-pick`.
+- Kit: Disconnect counts a run kept as `realtime_required` as not going, as qube_rails does, so
+  such a connection can be disconnected.
+- Kit: Django's migration `0004` keeps `DEFAULT 'realtime'` on `qube_connections.connection_type`
+  in PostgreSQL and MySQL (as the SQLAlchemy model and Rails do), so code from before it can still
+  insert a connection between the migrate and the deploy. SQLite can't alter a default.
+- Kit: the Django templates force autoescaping, as the Jinja set does, whatever the engine's
+  `autoescape` option.
+- Kit: a refusal kept in a session is taken only by the question it was for, so a page's other
+  questions leave it alone, and is dropped after 5 minutes unshown (`kept_refusal`,
+  `question_context_kept`). FastAPI without sessions keeps it in a cookie of its own, HttpOnly and
+  signed with the webhook secret (a tampered one is ignored), shown once per process and deleted
+  by the next of the kit's routes or after a minute.
+- Kit: the link check and `confirm_link` / `reject_link` write only the columns they change, and
+  the check reads each link under its row lock, so a run linking the same id at once isn't
+  reverted.
 - Kit: Connect (`POST quickbooks/connections`) takes `type=realtime` or `type=standard` (else the
   `connection_type` setting; any other answers 422), keeps it on the row, and sends back through
   setup only a never-connected connection of that type.

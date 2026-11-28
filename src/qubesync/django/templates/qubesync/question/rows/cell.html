@@ -1,4 +1,4 @@
-{% comment %}
+{% autoescape on %}{% comment %}
 One field of a record (cell, a CellView): a segmented choice, a field with its label (and, for a
 search or a select, "Use for all"), or what the record already has, read-only. hidden and
 data-qube-hidden mark a field whose "when" doesn't hold yet; data-qube-required says to require
@@ -16,4 +16,4 @@ it once shown.
     <span class="qube-row-preset-value">{{ cell.preset }}</span>
   </div>
   {% endif %}
-</div>
+</div>{% endautoescape %}

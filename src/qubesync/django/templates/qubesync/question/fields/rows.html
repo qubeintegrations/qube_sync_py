@@ -1,4 +1,4 @@
-{% comment %}
+{% autoescape on %}{% comment %}
 A rows field (field.rows, a RowsView): a block per record with the fields it asks, posted as
 data[<field>][<row key>][<column>]. A field shows only while its "when" holds. "Set all to:" sets
 the segmented column on every record, and "Use for the other records too" copies one record's
@@ -20,4 +20,4 @@ until the script shows it, with a <noscript> line saying so.
     {% for row in rows.rows %}{% include "qubesync/question/rows/row.html" %}{% endfor %}
   </div>
 </div>
-{% endwith %}{% endwith %}
+{% endwith %}{% endwith %}{% endautoescape %}

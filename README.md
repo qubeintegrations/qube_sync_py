@@ -1210,7 +1210,9 @@ Values are a string or a list of them. An unknown piece raises when `configure` 
 Each piece is a small template. Put a file at the same path in a template directory searched
 before the package's (Django: `DIRS`, or an app above `qubesync.django` in `INSTALLED_APPS`;
 Flask: your app's `templates/`; FastAPI: the `Jinja2Templates` you pass `add_templates`) and yours
-renders; everything else stays ours. The entry points (`qube_question`, `qube_run_status`,
+renders; everything else stays ours. An override copied from an earlier version must be
+updated when the kit's layout changes: one of `qubesync/question/question.html` from 0.4.0 drops
+the choices 0.5.0 lays out apart (`question.searches`, `alongside`, `disclosed`). The entry points (`qube_question`, `qube_run_status`,
 `qubesync/question.html`, `qubesync/run_status.html`) don't change. Django and Jinja ship the same
 pieces at the same paths.
 
@@ -1273,8 +1275,10 @@ kept stable across versions (qube_rails' names, in snake_case, without its `?`):
   it failed or was cancelled, a sentence), `detail`, `quiet_text`, `retry_url` and
   `redeliver_url` (`None` when the button doesn't apply; post to them), `error`, `stall` (the
   stalled connection's reason, such as `"not_checking_in"` or `"quickbooks_unavailable"`, while a
-  `sending` status waits on it; else `None`), `stall_text`, `visible`, `css_class` (with
-  `qube-connection-stalled` then; the element also gets `data-qube-stall="<reason>"`).
+  `sending` status waits on it; else `None`), `stall_text`, `headline` (an ended run's sentence
+  for a person, when `reason` doesn't already say why), `with_errors` (an outcome such as
+  `pushed_with_errors`), `visible`, `css_class` (with `qube-connection-stalled` then, and
+  `qube-run-with-errors`; the element also gets `data-qube-stall="<reason>"`).
   `RunStatusView.from_sync(sync, retry_url_for, redeliver_url_for, error=, connection=)` takes the
   connection the page is about, else the latest run's.
 

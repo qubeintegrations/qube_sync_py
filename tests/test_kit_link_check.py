@@ -152,21 +152,29 @@ class TestStart:
         assert (connection.status, connection.revision, connection.company_file_revision) == ("pending", 5, 5)
         assert connection.company_file_changed_at is not None
 
-    def test_a_late_change_still_forgets_the_file_leaving_status_and_revision_and_a_redelivery_does_nothing(self, s):
+    def test_a_late_change_still_forgets_the_file_and_runs_the_hook_keeping_status_and_revision(self, s, world):
         s.event("connection.connected", {"revision": 6})
-        del ConnectionEvents.calls[:]
         s.answer(s.checks("customer")[0], [RIVERBEND_FOUND, {"list_id": NORTHWIND_ID, "full_name": "Northwind Builders"}])
-        assert s.stale("customer") == []
+        s.answer(s.checks("invoice")[0], [{"txn_id": INVOICE_ID, "ref_number": "1001"}])
+        assert s.stale() == []
+        s.event("connection.resumed", {"revision": 7})
+        del ConnectionEvents.calls[:]
+        queued = len(s.client.called("queue"))
 
-        s.event("connection.company_file_changed", {"revision": 5})  # a redelivery of the one applied
-        assert s.stale("customer") == []
+        s.event("connection.company_file_changed", {"revision": 6, "delivery_id": "late"})  # came late
 
-        s.event("connection.company_file_changed", {"revision": 6, "delivery_id": "late"})  # newer than 5, older than 6
-        assert (s.connection.status, s.connection.revision, s.connection.company_file_revision) == ("connected", 6, 6)
-        assert len(s.stale("customer")) == 2
-        assert ConnectionEvents.calls[1][0] == "company_file_changed"
-        # Connected already, so they're checked again at once.
-        assert len(s.checks("customer")) == 2
+        assert (s.connection.status, s.connection.revision, s.connection.company_file_revision) == ("connected", 7, 6)
+        assert len(s.stale()) == 3
+        assert s.connection.qb_id_for(s.invoice, kind="invoice") is None
+        assert [call[0] for call in ConnectionEvents.calls] == ["company_file_changed"]
+        assert len(s.client.called("queue")) == queued + 2  # connected already: checked at once
+
+        s.connection.link(s.invoice, kind="invoice", qb_id="9Z-1761000500")  # learned on the new file
+        s.event("connection.company_file_changed", {"revision": 6, "delivery_id": "redelivered"})
+        s.event("connection.company_file_changed", {"revision": 4, "delivery_id": "older"})
+        assert s.connection.qb_id_for(s.invoice, kind="invoice") == "9Z-1761000500"
+        assert (s.connection.status, s.connection.revision, s.connection.company_file_revision) == ("connected", 7, 6)
+        assert len(ConnectionEvents.calls) == 1
 
 
 class TestAnAnswer:
@@ -284,6 +292,24 @@ class TestAnAnswer:
         assert len(s.checks("customer")) == 1
         assert "customer link check answered unexpectedly; nothing settled" in caplog.text
 
+    def test_never_reverts_a_link_a_run_wrote_while_the_answer_was_settled(self, s, world, monkeypatch):
+        if world.name != "django":
+            pytest.skip("SQLAlchemy's session writes only the columns it changed")
+        keep = kit.LinkCheck._keep
+        acme = world.customer(s.account, name="Acme")
+
+        def racing(self, store, link, record, result):
+            # A run links another of the app's records to this id at the same moment.
+            if link.qb_id == RIVERBEND_ID:
+                world.QuickbooksRecord._base_manager.filter(pk=link.pk).update(record_id=str(acme.id), name="Raced")
+            keep(self, store, link, record, result)
+
+        monkeypatch.setattr(kit.LinkCheck, "_keep", racing)
+        s.answer(s.checks("customer")[0], [RIVERBEND_FOUND, {"list_id": NORTHWIND_ID, "full_name": "Northwind Builders"}])
+
+        row = s.link(RIVERBEND_ID)
+        assert (row.record_id, row.name) == (str(acme.id), "Raced")
+
     def test_is_safe_to_deliver_twice_and_leaves_a_link_a_run_linked_since_alone(self, s):
         row = s.checks("customer")[0]
         s.connection.link(s.northwind, kind="customer", qb_id="80000099-1761000500", name="Northwind Builders")
@@ -364,6 +390,27 @@ class TestAnAnswer:
             s.connection.wait_for_link_check(s.invoice, "it")
         assert len(s.checks("invoice")) == 2
         assert s.checks("invoice")[-1].qube_id is not None
+
+    def test_counts_the_back_off_from_a_queue_that_got_no_answer(self, s, world, client):
+        s.refuse(s.checks("invoice")[0])
+        answer = client.returns.pop("queue")
+        client.raises["queue"] = timeout()
+        s.back_date(world.reload(s.checks("invoice")[0]), kit.LinkCheck.RETRY_AFTER + 1)
+        with pytest.raises(kit.LinkBeingChecked):
+            s.connection.wait_for_link_check(s.invoice, "it")  # a new row, unconfirmed
+        unsent = s.back_date(s.checks("invoice")[-1], kit.LinkCheck.RETRY_AFTER + 1)
+        before = s.world.Run._kit_store.utc(unsent.updated_at)
+        tries = len(client.called("queue"))
+
+        with pytest.raises(kit.LinkBeingChecked):
+            s.connection.wait_for_link_check(s.invoice, "it")  # sent again, still no answer
+        assert len(client.called("queue")) == tries + 1
+        assert s.world.Run._kit_store.utc(world.reload(unsent).updated_at) > before
+        with pytest.raises(kit.LinkBeingChecked):
+            s.connection.wait_for_link_check(s.invoice, "it")  # that try just now: the back-off counts from it
+        assert len(client.called("queue")) == tries + 1
+        client.returns["queue"] = answer
+        del client.raises["queue"]
 
     def test_keeps_the_answer_when_the_next_batch_cant_be_queued_and_a_held_record_queues_it_later(self, s, world, client, monkeypatch, caplog):
         monkeypatch.setattr(kit.LinkCheck, "BATCH", 1)
@@ -459,7 +506,27 @@ def test_a_stale_link_and_a_run_from_the_old_file_read_as_not_sent(s, world):
     assert (status.status, status.link, status.run) == ("not_sent", None, None)
 
 
-def test_leaves_another_connections_links_alone(s, world):
+def test_leaves_the_accounts_other_connections_alone(world, client):
+    account = world.account()
+    connection = world.connection(account, qube_id=QUBE_ID)
+    other = world.connection(account, qube_id="conn-q-2")
+    invoice = world.invoice(account)
+    connection.link(invoice, kind="invoice", qb_id="1A-1760999990", name="1001")
+    other.link(invoice, kind="invoice", qb_id="2B-1760999990")
+    from qubesync.kit._models import advance_sync_mark
+
+    advance_sync_mark(other, "sync_customer", world.Run._kit_store.now())
+    kit.run("connection", str(connection.id), vector_body("connection.company_file_changed"))
+
+    other = world.reload(other)
+    assert other.qb_id_for(invoice, kind="invoice") == "2B-1760999990"
+    assert _all(world, other.stale_links()) == []
+    assert other.last_synced_at("sync_customer") is not None
+    assert other.status == "connected"
+
+
+def test_leaves_another_connections_links_alone_through_a_check(world, client):
+    s = Setup(world, client)
     other = world.connection(s.account, qube_id="conn-q-2")
     other.link(s.riverbend, kind="customer", qb_id=RIVERBEND_ID, name="Riverbend Electric")
     s.event("connection.connected", {"revision": 6})

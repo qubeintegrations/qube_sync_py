@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import os
+import time
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union
 from urllib.parse import urlparse
 
@@ -56,6 +57,8 @@ __all__ = [
     "ERROR_KEY",
     "REFUSAL_KEY",
     "back_with_refusal",
+    "kept_refusal",
+    "question_context_kept",
     "SIGNATURE_HEADER",
     "MAX_WEBHOOK_BODY",
     "receive",
@@ -105,6 +108,8 @@ REFUSAL_KEY = "qubesync_refusal"
 # A refused answer's fields kept for the page to fill again: these types, this many characters.
 KEPT_TYPES = ("text", "number", "boolean", "select")
 KEPT_CHARACTERS = 1000
+# A refusal no page has shown this long after it's kept is dropped, as a flash would be.
+REFUSAL_SECONDS = 300
 
 # What to check, by the reason a webhook's signature was refused.
 SIGNATURE_HINTS = {
@@ -341,7 +346,9 @@ def disconnect(request, connection_id, referer=None, host=None):
 
 def _work_going(store, connection):
     # type: (Any, Any) -> bool
-    return store.exists(RUN, connection_id=connection.id, state__not=list(ENDED_STATES)) or store.exists(
+    # A start refused as realtime_required isn't going: nothing of it is at QuBe Sync.
+    states = list(ENDED_STATES) + ["realtime_required"]
+    return store.exists(RUN, connection_id=connection.id, state__not=states) or store.exists(
         QUEUED_REQUEST, connection_id=connection.id, ended_at=None
     )
 
@@ -582,6 +589,32 @@ def back_with_error(message, status, referer=None, host=None):
 # -- The templates' context ------------------------------------------------------------------
 
 
+def kept_refusal(kept):
+    # type: (Any) -> Optional[Dict[str, Any]]
+    """A refusal as an adapter kept it, or None once it's over REFUSAL_SECONDS old."""
+    if not isinstance(kept, dict):
+        return None
+    at = kept.get("at")
+    if isinstance(at, (int, float)) and time.time() - at > REFUSAL_SECONDS:
+        return None
+    return kept
+
+
+def question_context_kept(record, operation, action_for, error=None, session=None):
+    # type: (Any, str, Callable[[Any], str], Optional[str], Any) -> Dict[str, Any]
+    """question_context with the refusal a session keeps (REFUSAL_KEY), taken only by the question
+    it was for, so a page's other questions leave it alone; a stale one is dropped."""
+    kept = session.get(REFUSAL_KEY) if session is not None else None
+    refusal = kept_refusal(kept)
+    if kept is not None and refusal is None:
+        session.pop(REFUSAL_KEY, None)
+    values = question_context(record, operation, action_for, error=error, refusal=refusal)
+    question = values["question"]
+    if refusal is not None and question is not None and question.refused_choice is not None:
+        session.pop(REFUSAL_KEY, None)
+    return values
+
+
 def question_context(record, operation, action_for, error=None, refusal=None):
     # type: (Any, str, Callable[[Any], str], Optional[str], Optional[Dict[str, Any]]) -> Dict[str, Any]
     """What the question template (qubesync/question.html) reads: question, a QuestionView of
@@ -728,7 +761,13 @@ def back_with_refusal(question, picked, form, message, referer=None, host=None):
             values[name] = text
     if sum(len(name) + len(text) for name, text in values.items()) > KEPT_CHARACTERS:
         values = {}
-    kept = {"token": str(question.get("token") or ""), "choice": str(picked.get("id") or ""), "message": message, "values": values}
+    kept = {
+        "token": str(question.get("token") or ""),
+        "choice": str(picked.get("id") or ""),
+        "message": message,
+        "values": values,
+        "at": int(time.time()),
+    }
     reply = back_with_error(message, 422, referer, host)
     reply.refusal = kept
     return reply

@@ -1,4 +1,4 @@
-{# A short list (field.options, at most three) on a record as a segmented control: radios posted as field.input_name; field.value (the column's default) starts checked. #}{% load qubesync %}
+{% autoescape on %}{# A short list (field.options, at most three) on a record as a segmented control: radios posted as field.input_name; field.value (the column's default) starts checked. #}{% load qubesync %}
 <fieldset class="qube-segmented-field">
   <legend class="qube-visually-hidden">{{ field.label }}</legend>
   <div class="{% qube_classes "segmented" "qube-segmented" %}">
@@ -9,4 +9,4 @@
     </label>
     {% endfor %}
   </div>
-</fieldset>
+</fieldset>{% endautoescape %}
