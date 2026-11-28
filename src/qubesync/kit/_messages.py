@@ -20,6 +20,7 @@ MESSAGES = {
     "status.not_started": "it couldn't be sent",
     "status.cancelled": "Cancelled",
     "status.cancel_reason": "it was stopped before it finished",
+    "status.company_file_changed": "its connection was switched to another company file",
     "status.needs_answer": "Needs your answer",
     "status.starting": "Sending to QuickBooks",
     "status.unconfirmed": "Still waiting for QuickBooks",
@@ -59,6 +60,12 @@ MESSAGES = {
     ),
     "connection.set_up_again": "Set up QuickBooks again",
     "connection.use_different_company_file": "Use a different company file",
+    "connection.review_links.intro": (
+        "This company file has these records under other names. Check whether each is still the same record."
+    ),
+    "connection.review_links.renamed": "%{record} “%{old_name}” is “%{new_name}” in QuickBooks now.",
+    "connection.review_links.same": "Same record",
+    "connection.review_links.not_same": "Not the same",
     "errors.answer_refused": "That answer couldn't be used. Check it and try again.",
     "errors.answer_refused_with": "That answer couldn't be used: %{detail}",
     "question.set_all": "Set all to:",

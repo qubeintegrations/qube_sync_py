@@ -6,6 +6,7 @@ from typing import Any, Dict, Set
 
 from ..v2 import APIError
 from ._defaults import client
+from . import _old_file_work as _old
 from ._errors import NotConnected
 from ._store import QUEUED_REQUEST, REQUEST_DELIVERY
 
@@ -14,6 +15,20 @@ log = logging.getLogger("qubesync.kit")
 __all__ = ["Request"]
 
 FINAL_STATES = ("error", "timed_out", "discarded")
+
+
+def _latest_request(connection, record, slug):
+    # type: (Any, Any, str) -> Any
+    store = connection._kit_store
+    type_name, record_id = store.key_for(record)
+    return store.first(
+        QUEUED_REQUEST,
+        order=["-created_at", "-id"],
+        connection_id=connection.id,
+        record_type=type_name,
+        record_id=record_id,
+        operation=slug,
+    )
 LAST_PAGE = ("done", "not_applicable")
 
 
@@ -58,6 +73,7 @@ class Request(object):
             )
         if not cls.slug or not cls.operation:
             raise NotImplementedError("%s needs its operation and slug" % cls.__name__)
+        _old.settle_request(_latest_request(connection, record, cls.slug), connection)
         connection.wait_for_link_check(record, cls.__name__)
 
         row, params_error = cls._claim(record, connection)
@@ -73,13 +89,24 @@ class Request(object):
     def retry_queue(cls, row):
         # type: (Any) -> Any
         """Sends a queue that got no answer again, with the same params and Idempotency-Key. A
-        row QuBe Sync confirmed is returned as it is."""
+        row QuBe Sync confirmed is returned as it is. One from before its connection's company
+        file change is settled with QuBe Sync and the record queued afresh instead."""
         if row.qube_id:
             return row
         if row.state != "queued":
             raise ValueError(
                 "QuBe Sync: request %s is %s: only a queue that got no answer is sent again" % (row.id, row.state)
             )
+        if row.connection.before_company_file_change(row):
+            store = row._kit_store
+            try:
+                record = cls.record_for(row)
+            except store.not_found_errors:
+                record = None
+            if record is None:
+                raise ValueError("QuBe Sync: request %s's %s %s is gone" % (row.id, row.record_type, row.record_id))
+            _old.settle_request(row, row.connection)
+            return cls.queue(record, row.connection)
         return cls._send_queue(row)
 
     @classmethod
@@ -97,6 +124,8 @@ class Request(object):
                 record_id=record_id,
                 operation=cls.slug,
             )
+            if _old.old(going, locked):
+                _old.pending(going, "it's being settled")
             if going is not None and not going.ended():
                 going.reused = True
                 return going, None
@@ -130,6 +159,9 @@ class Request(object):
     @classmethod
     def _send_queue(cls, row):
         # type: (Any) -> Any
+        from ._operation import _stamp_sent
+
+        _stamp_sent(row, QUEUED_REQUEST)  # the old-file margin counts from the last send
         try:
             answer = client().queue(
                 cls.operation,
@@ -140,10 +172,12 @@ class Request(object):
             )
         except APIError as error:
             # A 4xx queued nothing, but a 409 is the key in use by a call still in flight.
+            # error says it was refused, so a refused queue isn't taken for a failed answer.
             if 400 <= error.status < 500 and error.status != 409:
                 row.state = "failed"
                 row.ended_at = row._kit_store.now()
-                row._kit_store.save(row, fields=["state", "ended_at"])
+                row.error = {"error_type": "refused", "status": error.status}
+                row._kit_store.save(row, fields=["state", "ended_at", "error"])
             raise
         answer = answer if isinstance(answer, dict) else {}
         with row._kit_store.locked(row) as locked:
@@ -213,9 +247,12 @@ class Request(object):
         """One webhook, from the job, under the row's lock. Deliveries come at least once, in
         any order."""
         store = self.queued_request._kit_store
+        self._took = False
         with store.locked(self.queued_request) as row:
             self.queued_request = row
             self._apply(event)
+        if self._took and self.connection.before_company_file_change(self.queued_request):
+            _old.check_held_links(self.connection)
 
     def log_event(self, event):
         # type: (Any) -> None
@@ -251,7 +288,19 @@ class Request(object):
             return
         if not self._take_once(event):
             return
+        self._took = True
 
+        connection = self.connection
+        self._connection = connection  # the handlers' connection is the one holding links
+        if connection.before_company_file_change(row):
+            with connection.holding_links("request %s is the old company file's" % row.id):
+                self._apply_state(event)
+        else:
+            self._apply_state(event)
+
+    def _apply_state(self, event):
+        # type: (Any) -> None
+        row = self.queued_request
         row.qube_id = row.qube_id or event.id
         state = event.state
         if state == "response_received":

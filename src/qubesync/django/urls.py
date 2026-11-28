@@ -37,6 +37,9 @@ def patterns(sign_in=None):
         path("quickbooks/connections/<str:id>/onboarding", sign_in(views.onboarding), name="connection_onboarding"),
         # Its "Use a different company file": QuBe Sync's page for switching it to another file.
         path("quickbooks/connections/<str:id>/company_file", sign_in(views.company_file), name="connection_company_file"),
+        # A link the new company file has under another name, settled from the review links template.
+        path("quickbooks/connections/<str:id>/links/<str:link_id>/confirm", sign_in(views.confirm_link), name="connection_confirm_link"),
+        path("quickbooks/connections/<str:id>/links/<str:link_id>/reject", sign_in(views.reject_link), name="connection_reject_link"),
         # Disconnect: DELETE, or a form's POST to .../disconnect.
         path("quickbooks/connections/<str:id>", sign_in(views.disconnect), name="connection"),
         path("quickbooks/connections/<str:id>/disconnect", sign_in(views.disconnect_form), name="connection_disconnect"),

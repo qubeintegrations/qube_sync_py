@@ -25,7 +25,7 @@ qubesync.fastapi (pip install "qubesync[django]", say). Nothing here imports a f
 from ..v2 import APIError, Client
 from . import mapping
 from ._connection_events import ConnectionEvents
-from ._defaults import CacheDedupe, DatabaseDedupe, InProcessQueue, client, log_retry
+from ._defaults import CacheDedupe, DatabaseDedupe, InProcessQueue, client, log_retry, quick_client
 from ._errors import (
     CONFIG_FILE,
     LinkBeingChecked,
@@ -34,6 +34,7 @@ from ._errors import (
     NotConfigured,
     NotConnected,
     NotReady,
+    OldFileWorkPending,
     RealtimeRequired,
     UnknownOperation,
 )
@@ -54,6 +55,7 @@ from ._views import (
     FieldView,
     PickedView,
     ManageConnectionView,
+    ReviewLinksView,
     OptionView,
     QuestionView,
     RowsView,
@@ -97,6 +99,8 @@ from ._web import (
     number,
     onboarding,
     company_file,
+    confirm_link,
+    reject_link,
     owner_answers,
     question_context,
     receive,
@@ -121,6 +125,7 @@ __all__ = [
     "NotReady",
     "LinkBeingChecked",
     "LinkNeedsReview",
+    "OldFileWorkPending",
     "MissingReference",
     "NotConnected",
     "RealtimeRequired",
@@ -134,6 +139,7 @@ __all__ = [
     "family_for",
     # the client
     "client",
+    "quick_client",
     "log_retry",
     "Client",
     "APIError",
@@ -152,6 +158,8 @@ __all__ = [
     "connect",
     "onboarding",
     "company_file",
+    "confirm_link",
+    "reject_link",
     "disconnect",
     "answer",
     "search",
@@ -203,6 +211,7 @@ __all__ = [
     "OptionView",
     "RunStatusView",
     "ManageConnectionView",
+    "ReviewLinksView",
     "STALL_REASONS",
     "ASSETS",
     "STATIC_DIR",

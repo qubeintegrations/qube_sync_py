@@ -9,6 +9,7 @@ import requests
 from ..v2 import APIError
 from ._defaults import client
 from ._errors import NotConnected, RealtimeRequired
+from . import _old_file_work as _old
 from ._models import advance_sync_mark
 from ._settings import settings
 from ._store import RUN
@@ -99,6 +100,24 @@ def _linkable(event):
     ]
 
 
+def _latest_run(connection, record, slug):
+    # type: (Any, Any, str) -> Any
+    store = connection._kit_store
+    type_name, record_id = store.key_for(record)
+    return store.first(
+        RUN, order=["-created_at", "-id"], connection_id=connection.id, record_type=type_name, record_id=record_id, operation=slug
+    )
+
+
+def _stamp_sent(row, model):
+    # type: (Any, str) -> None
+    # Each send stamps updated_at: OldFileWork's margin counts from the last one.
+    store = row._kit_store
+    now = store.now()
+    store.update_all(model, {"updated_at": now}, id=row.id)
+    row.updated_at = now
+
+
 def without_nils(value):
     # type: (Any) -> Any
     """value without its None values, at every depth: what a mapped operation's input sends,
@@ -176,6 +195,8 @@ class Operation(object):
             raise NotImplementedError("%s needs its workflow and slug" % cls.__name__)
         if connection.standard():
             cls._raise_realtime_required(connection)
+        # First, so a live old run is cancelled even while the record's links are checked.
+        _old.settle_run(_latest_run(connection, record, cls.slug), connection)
         connection.wait_for_link_check(record, cls.__name__)
 
         run, input_error = cls._claim_run(record, connection)
@@ -204,6 +225,9 @@ class Operation(object):
                 record_id=record_id,
                 operation=cls.slug,
             )
+            if _old.old(going, locked):
+                # Made from before the change since start settled it: settled on the next try.
+                _old.pending(going, "it's being settled")
             if going is not None and not going.ended():
                 going.reused = True
                 return going, None
@@ -257,7 +281,10 @@ class Operation(object):
         Idempotent-Replayed: true) rather than starting another, for as long as that run is
         kept (60 days after it ends); a start it never took starts now. Returns the run; a run
         already answered is returned as it is. A start refused as realtime_required is sent
-        again too, once the connection isn't standard: QuBe Sync stored nothing for it."""
+        again too, once the connection isn't standard: QuBe Sync stored nothing for it.
+
+        A run from before its connection's company file change is never sent again: it's settled
+        with QuBe Sync and the record started afresh, or OldFileWorkPending is raised."""
         if run.qube_run_id:
             return run
         if run.state not in RETRYABLE_STATES:
@@ -265,6 +292,8 @@ class Operation(object):
                 "QuBe Sync: run %s is %s: only a start that got no answer, or one refused as "
                 "realtime_required, is sent again" % (run.id, run.state)
             )
+        if run.connection.before_company_file_change(run):
+            return cls._start_afresh(run)
         if run.connection.standard():
             cls._raise_realtime_required(run.connection)
         if run.realtime_required():
@@ -273,9 +302,24 @@ class Operation(object):
             run._kit_store.save(run, fields=["state", "error"])
         return cls._send_start(run, run.input)
 
+    # An old file's unconfirmed start: settled with QuBe Sync, then the record started as it is now.
+    @classmethod
+    def _start_afresh(cls, run):
+        # type: (Any) -> Any
+        store = run._kit_store
+        try:
+            record = cls.record_for(run)
+        except store.not_found_errors:
+            record = None
+        if record is None:
+            raise ValueError("QuBe Sync: run %s's %s %s is gone" % (run.id, run.record_type, run.record_id))
+        _old.settle_run(run, run.connection)
+        return cls.start(record, run.connection)
+
     @classmethod
     def _send_start(cls, run, input):
         # type: (Any, Any) -> Any
+        _stamp_sent(run, RUN)  # the old-file margin counts from the last send
         try:
             started = client().start_run(
                 run.connection.qube_id,
@@ -408,6 +452,9 @@ class Operation(object):
         with store.locked(self.run) as run:
             self.run = run
             self._apply(event)
+        connection = self.connection
+        if connection.before_company_file_change(self.run):
+            _old.check_held_links(connection)
 
     def question(self, event):
         # type: (Any) -> None
@@ -478,15 +525,15 @@ class Operation(object):
             app_record = fn(path, entry)
             if app_record is None:
                 continue
-            linked.append(
-                self.connection.link(
-                    app_record,
-                    kind=entry.get("type") or entry.get("kind"),
-                    qb_id=entry["list_id"],
-                    edit_sequence=entry.get("edit_sequence"),
-                    name=entry.get("full_name"),
-                )
+            row = self.connection.link(
+                app_record,
+                kind=entry.get("type") or entry.get("kind"),
+                qb_id=entry["list_id"],
+                edit_sequence=entry.get("edit_sequence"),
+                name=entry.get("full_name"),
             )
+            if row is not None:  # None while links are held (the old company file's run)
+                linked.append(row)
         return linked
 
     def answered(self, token, taken=False, cancelling=False):
@@ -547,10 +594,29 @@ class Operation(object):
             )
             return
 
+        if event.type not in ("notification", "workflow_run"):
+            return
+
+        connection = self.connection
+        self._connection = connection  # the handlers' connection is the one holding links
+        if connection.before_company_file_change(run):
+            log.warning(
+                "QuBe Sync: %s run %s was started before its connection's company file changed: %s keeps no links "
+                "and no sync mark",
+                type(self).__name__,
+                run.id,
+                event.event,
+            )
+            with connection.holding_links("run %s is the old company file's" % run.id):
+                self._apply_event(event, old_file=True)
+        else:
+            self._apply_event(event, old_file=False)
+
+    def _apply_event(self, event, old_file):
+        # type: (Any, bool) -> None
+        run = self.run
         if event.type == "notification":
             self._take_once(event.dedupe_key, lambda: self.notification(event))  # its delivery_id
-            return
-        if event.type != "workflow_run":
             return
         # Applied already, or older than what was.
         if not event.newer_than(run.revision):
@@ -573,7 +639,8 @@ class Operation(object):
         if event.event == AWAITING_INPUT:
             self.question(event)
         elif event.event == COMPLETED:
-            advance_sync_mark(run.connection, type(self).workflow, run.created_at)
+            if not old_file:
+                advance_sync_mark(self.connection, type(self).workflow, run.created_at)
             self.ended(event)
         elif self._stopped(event):
             self.failed(event)

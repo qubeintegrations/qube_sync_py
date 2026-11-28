@@ -31,6 +31,25 @@ def client():
         return config._client
 
 
+def quick_client():
+    # type: () -> Any
+    """A client that gives up fast (short timeouts, no retries): for lookups a page waits on.
+    The client setting's own when it's set."""
+    from ._settings import settings
+
+    config = settings()
+    if config.is_set("client"):
+        return config.client
+    with _lock:
+        if getattr(config, "_quick_client", None) is None:
+            from ..v2 import Client
+
+            config._quick_client = Client(
+                config.api_key, base_url=config.base_url, open_timeout=3, read_timeout=5, max_retries=0
+            )
+        return config._quick_client
+
+
 def log_retry(retry):
     # type: (Dict[str, Any]) -> None
     """A call QuBe Sync didn't answer, sent again (safe calls only, within 60 seconds)."""

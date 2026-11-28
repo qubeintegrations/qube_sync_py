@@ -87,6 +87,7 @@ class Settings(object):
         self._values = {}  # type: Dict[str, Any]
         self._lock = threading.Lock()
         self._client = None  # type: Any
+        self._quick_client = None  # type: Any
         self._dedupe = None  # type: Any
 
     def update(self, **values):
@@ -113,12 +114,14 @@ class Settings(object):
                     self._values[name] = value
             if {"api_key", "base_url", "client"} & set(values):
                 self._client = None
+                self._quick_client = None
 
     def clear(self):
         # type: () -> None
         with self._lock:
             self._values = {}
             self._client = None
+            self._quick_client = None
             self._dedupe = None
 
     def is_set(self, name):

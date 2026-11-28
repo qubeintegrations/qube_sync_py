@@ -32,14 +32,14 @@ from urllib.parse import urlparse
 
 from .. import webhooks
 from ..v2 import APIError
-from ._defaults import client
-from ._errors import RealtimeRequired
+from ._defaults import client, quick_client
+from ._errors import NotReady, RealtimeRequired
 from ._messages import MESSAGES, t
 from ._job import CONNECTION_KIND, REQUEST_KIND, RUN_KIND, enqueue_in_process
 from ._operation import NETWORK_ERRORS
 from ._settings import settings
 from ._models import ENDED_STATES
-from ._store import CONNECTION, QUEUED_REQUEST, RUN, current_store
+from ._store import CONNECTION, QUEUED_REQUEST, QUICKBOOKS_RECORD, RUN, current_store
 from ._views import QuestionView, RunStatusView
 
 log = logging.getLogger("qubesync.kit")
@@ -65,6 +65,8 @@ __all__ = [
     "connect",
     "onboarding",
     "company_file",
+    "confirm_link",
+    "reject_link",
     "disconnect",
     "answer",
     "search",
@@ -259,6 +261,8 @@ def connect(request, form, referer=None, host=None, production=True):
             status=("pending", "setup_cancelled"),
             connection_type=type_name,
         )
+        if waiting is None:
+            waiting = _untyped_never_connected(store, owner_type, owner_id, type_name)
         if waiting is not None:
             return _send_to_setup(waiting)
 
@@ -266,6 +270,38 @@ def connect(request, form, referer=None, host=None, production=True):
         CONNECTION, owner=account, name=_connection_name(form), status="pending", connection_type=type_name
     )
     return _send_to_setup(made, fresh=True)
+
+
+# How many never-connected rows of another type Connect asks QuBe Sync about.
+UNTYPED_LOOKUPS = 3
+
+
+def _untyped_never_connected(store, owner_type, owner_id, type_name):
+    # type: (Any, str, str, str) -> Any
+    # A never-connected row no event has typed (revision None) whose type QuBe Sync says is
+    # type_name: a row from before 0.5.0, which the migration labelled realtime. Each lookup is
+    # short (the quick client), the first that gets no answer ends them, and one checked isn't
+    # asked again (revision 0).
+    rows = store.filter(
+        CONNECTION,
+        order=["-created_at", "-id"],
+        limit=UNTYPED_LOOKUPS,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        status=("pending", "setup_cancelled"),
+        revision=None,
+        connection_type__not=[type_name, "simulated"],
+        qube_id__not=None,
+    )
+    for row in rows:
+        try:
+            if row.refresh_type(api=quick_client(), remember=True) == type_name:
+                return row
+        except (APIError,) + NETWORK_ERRORS as error:
+            log.warning("QuBe Sync: couldn't read connection %s's type (%s); not reusing it", row.id, type(error).__name__)
+            if not isinstance(error, APIError):
+                return None  # no more waiting on QuBe Sync for this click
+    return None
 
 
 def _connect_simulated(account, form, referer, host, production):
@@ -317,6 +353,44 @@ def company_file(request, connection_id):
     return _send_to_setup(found, link="company_file")
 
 
+def confirm_link(request, connection_id, link_id, referer=None, host=None):
+    # type: (Any, Any, Any, Optional[str], Optional[str]) -> Reply
+    """POST quickbooks/connections/<id>/links/<link_id>/confirm, from the review links template:
+    one of the signed-in account's connections' links under review is the same record
+    (Connection.confirm_link), then back to the page. One settled already (a second click,
+    another tab) goes back as it is. Another account's connection, or a link not on it, is 404."""
+    return _settle_link(request, connection_id, link_id, "confirm_link", referer, host)
+
+
+def reject_link(request, connection_id, link_id, referer=None, host=None):
+    # type: (Any, Any, Any, Optional[str], Optional[str]) -> Reply
+    """POST quickbooks/connections/<id>/links/<link_id>/reject: the link isn't the same record
+    (Connection.reject_link)."""
+    return _settle_link(request, connection_id, link_id, "reject_link", referer, host)
+
+
+def _settle_link(request, connection_id, link_id, how, referer, host):
+    # type: (Any, Any, Any, str, Optional[str], Optional[str]) -> Reply
+    account = _signed_in_account(request)
+    if account is None:
+        return Reply(401, text="Sign in to connect QuickBooks Desktop.")
+
+    store = current_store()
+    owner_type, owner_id = store.key_for(account)
+    found = store.get(CONNECTION, connection_id)
+    if not _owned(found, owner_type, owner_id):
+        return Reply(404, text="Not found.")
+    link = store.get(QUICKBOOKS_RECORD, link_id)
+    if link is None or str(link.connection_id) != str(found.id):
+        return Reply(404, text="Not found.")
+    if link.under_review():
+        try:
+            getattr(found, how)(link)
+        except ValueError:
+            pass  # settled meanwhile (a second click, another tab)
+    return Reply(303, location=back(referer, host))
+
+
 def disconnect(request, connection_id, referer=None, host=None):
     # type: (Any, Any, Optional[str], Optional[str]) -> Reply
     """DELETE quickbooks/connections/<id> (or POST .../<id>/disconnect, from a form):
@@ -346,11 +420,13 @@ def disconnect(request, connection_id, referer=None, host=None):
 
 def _work_going(store, connection):
     # type: (Any, Any) -> bool
-    # A start refused as realtime_required isn't going: nothing of it is at QuBe Sync.
+    # A start refused as realtime_required isn't going: nothing of it is at QuBe Sync. The kit's
+    # own link checks don't count either: they go with the connection.
     states = list(ENDED_STATES) + ["realtime_required"]
-    return store.exists(RUN, connection_id=connection.id, state__not=states) or store.exists(
-        QUEUED_REQUEST, connection_id=connection.id, ended_at=None
-    )
+    if store.exists(RUN, connection_id=connection.id, state__not=states):
+        return True
+    going = store.values(QUEUED_REQUEST, "operation", connection_id=connection.id, ended_at=None)
+    return any(not str(slug).startswith("qubesync.check_links:") for slug in going)
 
 
 # Already gone there (404) is gone.
@@ -547,9 +623,9 @@ def retry_start(request, run_id, referer=None, host=None):
 
     try:
         run.retry_start()
-    except (APIError, RealtimeRequired) + NETWORK_ERRORS as error:
-        # Refused (the run is now failed), still standard, or no answer again (still
-        # unconfirmed): the status on the page says which.
+    except (APIError, RealtimeRequired, NotReady) + NETWORK_ERRORS as error:
+        # Refused (the run is now failed), still standard, no answer again (still unconfirmed),
+        # or a run from before a company file change still being settled: the status says which.
         log.warning("QuBe Sync: run %s's start retry didn't go through (%s)", run.id, type(error).__name__)
     return Reply(303, location=back(referer, host))
 

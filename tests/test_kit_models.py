@@ -1524,3 +1524,13 @@ class TestSlot:
         ]}
         slot = kit.QuestionView(prompt, action_url="/q", search_url="/q/s").picks[1]
         assert slot.slot and slot.detail_parts() == []
+
+
+def test_refresh_type_remember_never_writes_revision_0_over_one_an_event_applied_since(world, account):
+    row = world.connection(account, status="pending")
+    loaded = world.reload(row)
+    world.update(row, revision=6)  # an event, applied meanwhile
+
+    loaded.refresh_type(remember=True)
+
+    assert world.reload(row).revision == 6

@@ -153,6 +153,29 @@ class FakeClient(object):
     def answer(self, decisions_url, *, choice, data=None):
         return self._call("answer", decisions_url, choice=choice, data=data) or {"state": "running"}
 
+    def get_connection(self, id):
+        found = self._call("get_connection", id)
+        return found if found is not None else {"id": id, "type": "realtime"}
+
+    def list_runs(self, connection_id, *, reference=None, state=None, outcome=None):
+        listed = self._call("list_runs", connection_id, reference=reference)
+        return [] if listed is None else listed
+
+    def get_run(self, run_url_or_connection_id, run_id=None):
+        found = self._call("get_run", run_url_or_connection_id, run_id)
+        return found if found is not None else {"id": run_id, "state": "running"}
+
+    def cancel_run(self, cancel_url, *, reason=None):
+        done = self._call("cancel_run", cancel_url, reason=reason)
+        return done if done is not None else {"state": "cancelled"}
+
+    def get_request(self, connection_id_or_link, id=None):
+        found = self._call("get_request", connection_id_or_link, id)
+        return found if found is not None else {"id": id, "state": "error", "error": {"error_type": "company_file_changed"}}
+
+    def discard_request(self, connection_id, id):
+        return self._call("discard_request", connection_id, id) or {"id": id}
+
     def search(self, search_url, *, field, q, row=None):
         found = self._call("search", search_url, field=field, q=q, row=row)
         return found if found is not None else [{"value": "80000001-1", "label": "Riverbend Electric", "detail": None}]
@@ -184,3 +207,44 @@ def drain():
         if executor is None:
             return
         executor.shutdown(wait=True)
+
+
+class Clock(object):
+    """Moves the kit's "now" forward, on both ORMs: Django's timezone.now (auto_now, the store's
+    now) and the SQLAlchemy models' defaults and store. travel(seconds) adds to it."""
+
+    def __init__(self, monkeypatch):
+        import datetime as real
+        import types
+
+        self.offset = real.timedelta(0)
+        clock = self
+
+        class Moved(real.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return real.datetime.now(tz) + clock.offset
+
+        try:
+            from django.utils import timezone
+
+            original = timezone.now
+            monkeypatch.setattr(timezone, "now", lambda: original() + clock.offset)
+        except ImportError:  # pragma: no cover
+            pass
+        try:
+            import qubesync.kit.sqlalchemy as kit_sqla
+
+            monkeypatch.setattr(kit_sqla, "datetime", types.SimpleNamespace(datetime=Moved, timedelta=real.timedelta, timezone=real.timezone))
+        except ImportError:  # pragma: no cover
+            pass
+
+    def travel(self, seconds):
+        import datetime as real
+
+        self.offset += real.timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    return Clock(monkeypatch)

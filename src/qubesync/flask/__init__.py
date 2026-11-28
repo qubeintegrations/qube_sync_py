@@ -24,6 +24,7 @@ The routes, relative to url_prefix:
     POST /quickbooks/connections                   qubesync_connections.connections
     POST /quickbooks/connections/<id>/onboarding   qubesync_connections.connection_onboarding
     POST /quickbooks/connections/<id>/company_file qubesync_connections.connection_company_file
+    POST /quickbooks/connections/<id>/links/<link_id>/confirm|reject  qubesync_connections.connection_confirm_link, ..._reject_link
     DELETE /quickbooks/connections/<id>            qubesync_connections.connection (disconnect)
     POST /quickbooks/connections/<id>/disconnect   qubesync_connections.connection_disconnect (a form's)
     POST /webhooks/qube/runs/<id>                  qubesync_webhooks.run_webhook (no sign-in, no CSRF)
@@ -89,6 +90,7 @@ __all__ = [
     "run_status_html",
     "error_html",
     "manage_connection_html",
+    "review_links_html",
     "assets_html",
     "take_error",
     "take_refusal",
@@ -263,6 +265,16 @@ def blueprints(sign_in=None, url_prefix=None):
     def company_file(id):
         return _response(kit.company_file(request, id))
 
+    @connections.route("/quickbooks/connections/<id>/links/<link_id>/confirm", methods=["POST"], endpoint="connection_confirm_link")
+    @guard
+    def confirm_link(id, link_id):
+        return _response(kit.confirm_link(request, id, link_id, request.referrer, request.host))
+
+    @connections.route("/quickbooks/connections/<id>/links/<link_id>/reject", methods=["POST"], endpoint="connection_reject_link")
+    @guard
+    def reject_link(id, link_id):
+        return _response(kit.reject_link(request, id, link_id, request.referrer, request.host))
+
     @connections.route("/quickbooks/connections/<id>", methods=["DELETE"], endpoint="connection")
     @guard
     def disconnect(id):
@@ -388,6 +400,7 @@ def init_app(app, sign_in=None, url_prefix=None):
         qube_sync_status=sync_status,
         qube_error=error_html,
         qube_manage_connection=manage_connection_html,
+        qube_review_links=review_links_html,
         qube_assets=assets_html,
         **_helpers()
     )
@@ -448,6 +461,19 @@ def manage_connection_html(connection, **context):
         lambda c: url_for("qubesync_connections.connection_company_file", id=c.id),
     )
     return Markup(render_template("qubesync/manage_connection.html", **dict(_helpers(), manage=manage, **context)))
+
+
+def review_links_html(connection, label=None, **context):
+    # type: (Any, Any, **Any) -> Markup
+    """qubesync/review_links.html: a connection's links under review, each with "Same record" and
+    "Not the same", or nothing when none is. label(record) gives a record's words."""
+    review = kit.ReviewLinksView(
+        connection,
+        lambda c, link: url_for("qubesync_connections.connection_confirm_link", id=c.id, link_id=link.id),
+        lambda c, link: url_for("qubesync_connections.connection_reject_link", id=c.id, link_id=link.id),
+        label=label,
+    )
+    return Markup(render_template("qubesync/review_links.html", **dict(_helpers(), review=review, **context)))
 
 
 def error_html(**context):

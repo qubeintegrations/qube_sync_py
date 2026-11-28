@@ -13,8 +13,8 @@ It's a minor version because, before 1.0, a change to what a reader returns goes
 number. Code that compared it with a str (`event.error == "text"`), called str methods on it or
 concatenated it stops working; use `event.error.message` (or `str(event.error)`).
 
-The integration kit catches up with qube_rails 0.3.0: its 0.2.1 behaviour, the company-file
-change and the question screen's redesign.
+The integration kit catches up with qube_rails 0.3.1 (unreleased): its 0.2.1 behaviour, the
+company-file change with its 0.3.1 follow-ups, and the question screen's redesign.
 Migrate before this version serves any traffic: Django `python manage.py migrate qubesync`
 (`0004_connection_type_and_company_file`); SQLAlchemy, autogenerate an Alembic revision and
 upgrade. It adds `qube_connections.connection_type`, `company_file_changed_at` and
@@ -112,6 +112,53 @@ without the migration every sync fails.
   and hide `choice.slot`; an override of `choice.html` or `footer.html` copied from 0.4.0 keeps
   the old button layout. Styles keyed on `button.qube-pick` for an offered record need
   `.qube-pick`.
+- Kit, work from before a company file change (qube_rails 0.3.1; README, "The rules, in one
+  place"): a run or plain request made before the connection's `company_file_changed_at` is the
+  old file's. Its late events are still applied and your handlers run, but no sync mark advances,
+  and `Connection.link` (so `link_references`) writes its link stale, with the id the answer gave,
+  for the link check to look up on the open file (`Connection.holding_links`, per connection id,
+  in a context variable); it never displaces a current link (then `link` returns None). A
+  completed old run counts for `SyncStatus` once its record's link is current; one not ended here
+  reads `sending`.
+- Kit: `Operation.start`, `Request.queue`, `Run.retry_start()` and `QueuedRequest.retry_queue()`
+  no longer reuse or resend such a run or request: it's settled with QuBe Sync first
+  (`qubesync.kit._old_file_work`, outside the connection's lock, before the record's link check):
+  cancelled there (a request read, and discarded while it waits) and ended here with the state
+  QuBe Sync answers; one QuBe Sync completed holds the record (its ending is redelivered) for up to
+  a day after its last send, then the run QuBe Sync returns is applied as its ending; one QuBe Sync
+  never acknowledged is ended here 5 minutes after its last send (a run `cancelled` with
+  `cancel_reason` from the new key `status.company_file_changed`, a request `failed` with `error`
+  `{"error_type": "company_file_changed"}`); one refused as `realtime_required` at once. Otherwise
+  the new `qubesync.kit.OldFileWorkPending` (a `NotReady`) is raised and nothing is sent. Each
+  start and queue stamps `updated_at` (its last send). The retry route logs `NotReady`.
+  `Connection.before_company_file_change(row)` is new. A link check from before the switch is
+  ended at once, so `connected` queues the open file's.
+- Kit, link checks that keep failing or never answer: one QuBe Sync took but never answered for
+  `LinkCheck.NO_ANSWER_AFTER` (an hour, counted from the later of its own and the connection's
+  last change) is failed (`no_answer`) under its lock and queued again when a held record is
+  sent; a late answer to it still settles and reports. An answer it can't trust fails the check.
+  After `LinkCheck.MAX_ATTEMPTS` (3) failed checks, or 3 queues refused 400, 404 or 422
+  (`LinkCheck.LASTING_REFUSALS`), since the change and the kind's last check that answered, its
+  stale links are kept as missing and reported; a later answer that has them makes them current
+  or holds them for review (`confirm_link` now clears `missing_since` and `stale_since` too).
+  `links_checked` runs inside the answer's row lock, so one that raises rolls the answer back for
+  the job's retry. A queue QuBe Sync refuses keeps `error` `{"error_type": "refused", "status"}`.
+- Kit: `{% qube_review_links connection %}` (Flask `qube_review_links(connection)`, FastAPI
+  `qube_review_links(request, connection)`, template `qubesync/review_links.html`,
+  `ReviewLinksView`) lists a connection's links under review (the oldest
+  `Connection.REVIEW_LINKS_SHOWN`, 100) with "Same record" / "Not the same", posting to the new
+  `POST quickbooks/connections/<id>/links/<link_id>/confirm` and `/reject` (`kit.confirm_link`,
+  `kit.reject_link`): scoped like `company_file`, a settled link goes back unchanged, and
+  `confirm_link` / `reject_link` lock the link. New keys `connection.review_links.intro`,
+  `.renamed`, `.same`, `.not_same`.
+- Kit: `qube_manage_connection` shows "Set up QuickBooks again" for any connection QuBe Sync has
+  made (`Connection.set_up_again()`), pending or setup cancelled too.
+- Kit: Disconnect isn't held up by the kit's own link checks.
+- Kit: Connect asks QuBe Sync the type of up to three never-connected rows no event has typed
+  (`revision` None, labelled `realtime` by the migration) and reuses one whose type matches; each
+  lookup is quick (`qubesync.kit.quick_client`, short timeouts, no retries), the first with no
+  answer ends them, and a row it read keeps `revision` 0 so it isn't asked again
+  (`Connection.refresh_type(api=, remember=)`).
 - Kit: Disconnect counts a run kept as `realtime_required` as not going, as qube_rails does, so
   such a connection can be disconnected.
 - Kit: Django's migration `0004` keeps `DEFAULT 'realtime'` on `qube_connections.connection_type`

@@ -12,6 +12,8 @@ __all__ = [
     "connect",
     "onboarding",
     "company_file",
+    "confirm_link",
+    "reject_link",
     "disconnect",
     "disconnect_form",
     "run_webhook",
@@ -84,6 +86,20 @@ def company_file(request, id):
     # type: (HttpRequest, str) -> HttpResponse
     """POST quickbooks/connections/<id>/company_file: qubesync.kit.company_file."""
     return response(kit.company_file(request, id))
+
+
+@require_POST
+def confirm_link(request, id, link_id):
+    # type: (HttpRequest, str, str) -> HttpResponse
+    """POST quickbooks/connections/<id>/links/<link_id>/confirm: qubesync.kit.confirm_link."""
+    return response(kit.confirm_link(request, id, link_id, request.headers.get("Referer"), request.get_host()))
+
+
+@require_POST
+def reject_link(request, id, link_id):
+    # type: (HttpRequest, str, str) -> HttpResponse
+    """POST quickbooks/connections/<id>/links/<link_id>/reject: qubesync.kit.reject_link."""
+    return response(kit.reject_link(request, id, link_id, request.headers.get("Referer"), request.get_host()))
 
 
 @require_http_methods(["DELETE"])

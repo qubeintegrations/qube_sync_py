@@ -583,10 +583,11 @@ Relative to where your app mounts them:
 
 | Route | What it does |
 | --- | --- |
-| `POST quickbooks/connections` | Connect, for the signed-in account (`current_account`). Sends its newest connection of the type asked for that has never connected (`pending` or `setup_cancelled`) back through setup, so clicking Connect again doesn't pile up connections. Makes a new one (the row, then QuBe Sync's connection with the row's webhook URL and type, then its `qube_id`, with an optional `name`) when the account has none, or with `new=1`. The type is `type=realtime` or `type=standard`, else the `connection_type` setting (`"realtime"` by default, since workflows run only on realtime connections); any other answers 422. Redirects (303) to the setup. With `simulated=1`, outside production (the `production` setting), it makes a new connection to a simulated QuickBooks company file instead (`create_connection(type="simulated")`, connected as it's made), and redirects (303) back to the page: for testing with no Windows computer. In production that answers 404. |
+| `POST quickbooks/connections` | Connect, for the signed-in account (`current_account`). Sends its newest connection of the type asked for that has never connected (`pending` or `setup_cancelled`) back through setup, so clicking Connect again doesn't pile up connections. Makes a new one (the row, then QuBe Sync's connection with the row's webhook URL and type, then its `qube_id`, with an optional `name`) when the account has none, or with `new=1`. The type is `type=realtime` or `type=standard`, else the `connection_type` setting (`"realtime"` by default, since workflows run only on realtime connections); any other answers 422. A never-connected row no event has typed (`revision` None: one from before 0.5.0, which the migration labelled `realtime`) is asked about: Connect reads the type of up to three such rows from QuBe Sync (short timeouts, no retries; the first that gets no answer ends the lookups, logged) and reuses one of the type asked for; a row it read is kept with `revision` 0 so it isn't asked again. Redirects (303) to the setup. With `simulated=1`, outside production (the `production` setting), it makes a new connection to a simulated QuickBooks company file instead (`create_connection(type="simulated")`, connected as it's made), and redirects (303) back to the page: for testing with no Windows computer. In production that answers 404. |
 | `POST quickbooks/connections/<id>/onboarding` | One of the signed-in account's connections, back through setup, with its webhook URL brought up to date (or made at QuBe Sync, for a row QuBe Sync never answered). Another account's connection answers 404. |
+| `POST quickbooks/connections/<id>/links/<link_id>/confirm`, `/reject` | A link under review is the same record (`confirm_link`) or not (`reject_link`), from `qube_review_links`, then back (303). Another account's connection, or a link on another connection, answers 404; one settled already goes back as it is. Behind your sign-in and CSRF. |
 | `POST quickbooks/connections/<id>/company_file` | "Use a different company file" for one of the signed-in account's connections: its webhook URL brought up to date, its links renewed (`regenerate_onboarding`), and a redirect (303) to its `links.company_file`, QuBe Sync's page for switching it to another company file (its onboarding link if QuBe Sync gives none). A simulated connection, one QuBe Sync never answered, or another account's answers 404 ([A different company file](#a-different-company-file)). |
-| `DELETE quickbooks/connections/<id>` | Disconnects one of the signed-in account's connections: QuBe Sync deletes its connection (already gone counts), then the row goes, with its runs, requests, QuickBooks links and sync marks (`connection.disconnect()`). 303 back; refused, with a message, while a run or request hasn't ended, or when QuBe Sync doesn't answer. Another account's connection answers 404. Behind your sign-in and CSRF. |
+| `DELETE quickbooks/connections/<id>` | Disconnects one of the signed-in account's connections: QuBe Sync deletes its connection (already gone counts), then the row goes, with its runs, requests, QuickBooks links and sync marks (`connection.disconnect()`). 303 back; refused, with a message, while a run or request hasn't ended (a run kept as `realtime_required` and the kit's own link checks aside), or when QuBe Sync doesn't answer. Another account's connection answers 404. Behind your sign-in and CSRF. |
 | `POST quickbooks/connections/<id>/disconnect` | The same, for an HTML form, which can't send `DELETE` (Django, Flask and FastAPI have no method override). |
 | `POST webhooks/qube/runs/<id>` | A run's webhooks. |
 | `POST webhooks/qube/connections/<id>` | A connection's webhooks. |
@@ -634,10 +635,12 @@ finishing a setup it started), and, once it has one, Connect another company fil
 Once a connection is set up, keep its setup within your customer's reach: they need it when
 QuickBooks moves to another computer, the Web Connector entry is removed, or they want this
 connection on another company file. `qube_manage_connection` shows "Set up QuickBooks again"
-(the onboarding route) and, unless the connection is simulated, "Use a different company file"
-(the company_file route) while it's connected or stalled (`connection.set_up()`), and nothing
-otherwise: offer Connect then. Both links carry the onboarding token and expire with it, so
-each button renews them when clicked.
+(the onboarding route) for any connection QuBe Sync has made (`connection.set_up_again()`: pending
+right after "Use a different company file", or with its setup cancelled, too) and, while it's
+connected or stalled and not simulated (`connection.company_file_switchable()`), "Use a different
+company file" (the company_file route); nothing for a row QuBe Sync never made: offer Connect
+then. Both links carry the onboarding token and expire with it, so each button renews them when
+clicked.
 
 ### Connections
 
@@ -769,6 +772,22 @@ connection.confirm_link(link)  # yes: current again, with QuickBooks' name
 connection.reject_link(link)   # no: missing, so the record is matched by name or added when sent
 ```
 
+Or show them on the connection's page, each with "Same record" and "Not the same" (the oldest
+`Connection.REVIEW_LINKS_SHOWN`, 100; nothing renders when none is under review):
+
+```django
+{% qube_review_links connection %}            {# Django; label=a_callable gives a record's words #}
+{{ qube_review_links(connection) }}           {# Flask #}
+{{ qube_review_links(request, connection) }}  {# FastAPI #}
+```
+
+The buttons post to `POST quickbooks/connections/<id>/links/<link_id>/confirm` and `/reject`
+(`kit.confirm_link`, `kit.reject_link`), which settle the link and go back to the page (303).
+Scoped like the company file route: another account's connection, or a link on another
+connection, answers 404; one settled already (a second click, another tab) goes back as it is.
+`confirm_link` and `reject_link` lock the link, so two at once can't both settle it, and
+`confirm_link` makes a link current again whether it was stale, missing or under review.
+
 Until a record's link is settled (current, missing, or replaced by a run), nothing is sent for
 it: `Operation.start` and `Request.queue` raise `qubesync.kit.LinkBeingChecked` while it's being
 checked (`connection.checking_link(record)`) and `qubesync.kit.LinkNeedsReview` while it waits for
@@ -780,11 +799,28 @@ first missing one, and still returns every id it has (through QuBe Sync: `status
 `data`, `warning.code: 500`), so an id the answer leaves out is missing. An answer the kit can't
 trust (a row it didn't ask for, an odd shape) settles nothing, and is logged. A check is safe to
 run twice: it asks only about links still stale, a delivery is taken once, and a second
-`connected` while a check is going reuses it. A link whose check fails (or whose queue or next
-batch couldn't be sent) stays stale, and is asked about again on the connection's next event, by
-`connection.check_stale_links()`, or when your app sends one of its records: before raising
-`LinkBeingChecked`, the kit queues the kind's check again if its last one ended (or never got an
-answer) more than `LinkCheck.RETRY_AFTER` (5 minutes) ago.
+`connected` while a check is going reuses it. A link whose check fails (or whose answer can't be
+trusted, which fails the check, or whose queue or next batch couldn't be sent) stays stale, and is
+asked about again on the connection's next event, by `connection.check_stale_links()`, or when
+your app sends one of its records: before raising `LinkBeingChecked`, the kit queues the kind's
+check again if its last one ended, or its queue never reached QuBe Sync, more than
+`LinkCheck.RETRY_AFTER` (5 minutes) ago. A check QuBe Sync took but never answered (its webhook
+lost) is failed (`error` `{"error_type": "no_answer"}`), under its lock, and queued again the same
+way once `LinkCheck.NO_ANSWER_AFTER` (an hour) has passed with no word, counted from the later of
+the check's last change and the connection's (its last event), so time it was stalled or set up
+again doesn't count; nothing is revived while it isn't connected. A late answer to a check failed
+that way still settles its links and is reported.
+
+It doesn't go on for ever. Counting a kind's checks since the last company file change and since
+its last check that answered, once `LinkCheck.MAX_ATTEMPTS` (3) have failed (an error, a timeout,
+a discard, an answer it can't trust, or no answer), or QuBe Sync has refused `MAX_ATTEMPTS` of its
+queues for good (400, 404 or 422, `LinkCheck.LASTING_REFUSALS`; a refused queue is kept as
+`failed` with `error` `{"error_type": "refused", "status"}`, counted on its own; 401, 403, 408,
+429 and 5xx pass, so they don't count), the kind's links still stale are kept as missing,
+reported in `links_checked`, and logged. A later answer from the new file still finds them: a
+missing link it has is current again, or held for review. `links_checked` runs inside the
+answer's row lock: if it raises, the answer is rolled back and the job's retry settles, reports
+and queues the next batch again.
 
 After each batch, `links_checked(kind, found, relinked, review, missing, stale_left)` runs on
 your class (it logs by default). `relinked` and `missing` are the links (`link.record` is your
@@ -795,6 +831,70 @@ by one. A missing transaction needs your user's review before it's sent again: a
 often blank or shared, so no name match finds it, and sending it adds it again. QuBe Sync fails
 the connection's waiting requests and cancels its live runs, each with its own webhook: build
 that work again from your records after `connection.connected`, never resend it as it was.
+
+#### Work from the old file
+
+A run or plain request made before the connection's `company_file_changed_at` is the old file's
+(that time is when the webhook was applied, so it may have run on either file). Its late events
+are still applied and your handlers still run, but no sync mark advances, and `connection.link`
+(so `link_references` too) writes the link stale, with the id the answer gave, for the link check
+to look up on the open file (`connection.holding_links(reason)`, per connection id, in a context
+variable). It never displaces a current link (then `link` returns None).
+
+Before such a record is sent again (`Operation.start`, `Request.queue`, `run.retry_start()`,
+`row.retry_queue()`), its last run or request, if it hasn't ended here, is settled with QuBe Sync
+first (`qubesync.kit._old_file_work`), outside the connection's lock and before the record's link
+check, so the old reference and input never go to the new file. While it can't be settled,
+`qubesync.kit.OldFileWorkPending` (a `NotReady`) is raised and nothing is sent; retry from a job.
+Once it has ended, a new run or request is built with a new reference. A held run reads as
+`sending`.
+
+#### The rules, in one place
+
+For porting or reviewing (qube_rails and the other libraries share them). "Old" means: made before
+the connection's `company_file_changed_at` and not ended here. "Last send" is the later of
+`created_at` and `updated_at`, which each start, queue and retry stamps.
+
+1. **Late events of old work** are applied as usual and your handlers run, but no sync mark
+   advances and every `link` on that connection writes the row stale with the id given; a link
+   onto an id or record that's current writes nothing (None). Then, if the connection is
+   connected, its stale links are checked.
+2. **Sending a record whose latest run or request is old** (start, queue or a retry) first settles
+   it with QuBe Sync, outside the connection lock and before the record's link check; a retry of an
+   ended row, or one whose record is gone, raises `ValueError`.
+   - Run, `realtime_required`: ended here `cancelled`.
+   - Run without a `qube_run_id`: looked up by reference; not found and last sent over 5 minutes
+     ago (`UNCONFIRMED_AFTER`), ended here `cancelled` (`cancel_reason` `status.company_file_changed`);
+     not found and sooner, pending.
+   - Run QuBe Sync knows: cancelled there (409 or 404: read it). `failed` or `cancelled`: ended
+     here so. `completed`: redelivered and pending, until a day after its last send
+     (`DELIVERY_WINDOW`), then its run resource is applied as its completed webhook (or it's just
+     ended `completed`). Anything else: pending.
+   - The kit's own link check: ended here `failed` at once.
+   - Request without a `qube_id`: last sent over 5 minutes ago, ended here `failed`
+     (`{"error_type": "company_file_changed"}`); sooner, pending.
+   - Request QuBe Sync knows: read; `waiting`/`retryable` discarded and read again; 404 ended
+     `failed`; `response_received` pending until a day after its last send, then ended so;
+     `error`/`timed_out`/`discarded` ended with QuBe Sync's state and error; anything else pending.
+   - Pending raises `OldFileWorkPending` and sends nothing. Ending here writes the state under the
+     row lock, only if it hasn't ended meanwhile, and keeps the revision.
+3. **Sync status**: an old run not ended here reads `sending`; an old run that completed counts
+   once the record's link is current; any other old run counts as none.
+4. **Link checks give up** on a kind when, among its checks since the change, counted newest first
+   and stopping at the first ended one that isn't failed, 3 failed (error, timeout, discard, an
+   answer it can't trust, no answer) or 3 queues were refused 400, 404 or 422 (other refusals don't
+   count). Its stale links are then kept missing and reported. A later trusted answer settles stale
+   and missing links alike (each locked): found under the same name, current; under another, held
+   for review with missing cleared.
+5. **No answer**: a check QuBe Sync took, unanswered for an hour counted from the later of its own
+   and the connection's last change, is failed under its lock (`no_answer`) and queued again when a
+   held record is sent while the connection is connected. A late answer to it is still settled and
+   reported.
+6. **Reports** (`links_checked`) run inside the answer's row lock; the next batch is queued after.
+
+By design: an old-window handler's link onto a current row keeps that row as it is (its
+EditSequence too), and a plain request QuickBooks answered whose webhook never came within a day
+is ended without its answer (queueing the record again sends it again).
 
 #### QuickBooks ids
 
@@ -1384,6 +1484,8 @@ qubesync.kit.configure(messages={
 | `errors.question_changed` | This question changed after the page loaded, so your answer wasn't sent. The page now shows the latest. | an answer to a changed question |
 | `errors.question_moved_on` | This question was already answered or has changed, so your answer wasn't sent. If QuickBooks needs anything else, it will ask here. | an answer QuBe Sync says came too late (409, or a 400) |
 | `connection.set_up_again`, `connection.use_different_company_file` | Set up QuickBooks again; Use a different company file | `qube_manage_connection`'s buttons |
+| `connection.review_links.intro`, `.renamed`, `.same`, `.not_same` | This company file has these records under other names. …; %{record} “%{old_name}” is “%{new_name}” in QuickBooks now.; Same record; Not the same | `qube_review_links` |
+| `status.company_file_changed` | its connection was switched to another company file | an old file's run's cancel reason |
 | `errors.answer_refused`, `errors.answer_refused_with` | That answer couldn't be used. Check it and try again.; That answer couldn't be used: %{detail} | an answer QuBe Sync refused (422) |
 | `question.set_all` | Set all to: | before a rows field's buttons that set every record's choice |
 | `question.use_for_all` (`.one`, `.other`) | Use for the other record too; Use for the other %{count} records too | under a filled field other records ask too (a plain string for the key still works) |

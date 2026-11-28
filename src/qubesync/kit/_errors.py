@@ -11,6 +11,7 @@ __all__ = [
     "NotConfigured",
     "NotReady",
     "NotConnected",
+    "OldFileWorkPending",
     "RealtimeRequired",
     "UnknownOperation",
 ]
@@ -45,6 +46,12 @@ class LinkNeedsReview(NotReady):
     """The same for a record whose link the new company file has under another name: the app
     settles it with Connection.confirm_link or reject_link (README, "A different company
     file")."""
+
+
+class OldFileWorkPending(NotReady):
+    """Operation.start or Request.queue (or a retry) for a record whose last run or request, from
+    before its connection switched company file, may still be going at QuBe Sync: it's being
+    cancelled there (README, "The rules, in one place"). Try again shortly; a job can retry on it."""
 
 
 class NotConnected(QubeSyncError, ValueError):

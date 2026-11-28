@@ -18,7 +18,9 @@ def connections_page(request):
     return HttpResponse(ERRORS.render({}, request))
 
 
-MANAGE = engines["django"].from_string("{% load qubesync %}<main>{% qube_manage_connection connection %}</main>")
+MANAGE = engines["django"].from_string(
+    "{% load qubesync %}<main>{% qube_manage_connection connection %}{% qube_review_links connection %}</main>"
+)
 
 
 def connection_page(request, id):

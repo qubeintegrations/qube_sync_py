@@ -496,7 +496,8 @@ class FlaskDriver(Driver):
 
         @app.route("/connections/<int:id>")
         def connection_page(id):
-            return "<main>%s</main>" % qube_flask.manage_connection_html(world.find(world.Connection, id))
+            connection = world.find(world.Connection, id)
+            return "<main>%s%s</main>" % (qube_flask.manage_connection_html(connection), qube_flask.review_links_html(connection))
 
         self.app = app
         self.reset()
@@ -570,7 +571,11 @@ class FastAPIDriver(Driver):
         @app.get("/connections/{id}", response_class=HTMLResponse)
         def connection_page(id: int, request: Request):
             try:
-                return "<main>%s</main>" % qube_fastapi.manage_connection_html(request, world.find(world.Connection, id))
+                connection = world.find(world.Connection, id)
+                return "<main>%s%s</main>" % (
+                    qube_fastapi.manage_connection_html(request, connection),
+                    qube_fastapi.review_links_html(request, connection),
+                )
             finally:
                 world.Session.remove()
 

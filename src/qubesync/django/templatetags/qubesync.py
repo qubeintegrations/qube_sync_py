@@ -7,6 +7,7 @@ Rails engine's partials are rendered:
     {% qube_sync_status invoice "create_invoice" as sync %}{% if sync.status != "in_quickbooks" %}...
     {% qube_error %}  (a route's message, on a page without the other two: a disconnect's)
     {% qube_manage_connection connection %}  ("Set up QuickBooks again", "Use a different company file")
+    {% qube_review_links connection %}  (links the new company file has under another name)
     {% qube_assets stylesheet=True %}  (in your base template's <head>: the behaviour script,
                                         and the opt-in stylesheet)
 
@@ -76,6 +77,21 @@ def qube_manage_connection(context, connection):
         lambda c: reverse("qubesync:connection_company_file", args=[c.pk]),
     )
     return _with_page(context, {"manage": manage})
+
+
+@register.inclusion_tag("qubesync/review_links.html", takes_context=True)
+def qube_review_links(context, connection, label=None):
+    """A connection's links under review, each with "Same record" and "Not the same", or nothing
+    when none is. label (a callable from your context) gives a record's words."""
+    from django.urls import reverse
+
+    review = kit.ReviewLinksView(
+        connection,
+        lambda c, link: reverse("qubesync:connection_confirm_link", args=[c.pk, link.pk]),
+        lambda c, link: reverse("qubesync:connection_reject_link", args=[c.pk, link.pk]),
+        label=label,
+    )
+    return _with_page(context, {"review": review})
 
 
 @register.simple_tag

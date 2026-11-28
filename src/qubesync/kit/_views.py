@@ -23,6 +23,8 @@ __all__ = [
     "PickedView",
     "RunStatusView",
     "ManageConnectionView",
+    "ReviewLinksView",
+    "ReviewLinkView",
     "STALL_REASONS",
     "qube_classes",
 ]
@@ -925,15 +927,79 @@ class RunStatusView(object):
 
 
 class ManageConnectionView(object):
-    """A set-up connection's actions, for the page that shows its QuickBooks status: "Set up
-    QuickBooks again" (set_up_again_url) and, unless it's simulated, "Use a different company
-    file" (company_file_url, else None). Nothing (visible False) while it isn't set up: offer
-    Connect then."""
+    """A connection's actions, for the page that shows its QuickBooks status: "Set up QuickBooks
+    again" (set_up_again_url) once QuBe Sync has made it and, while it's set up and not
+    simulated, "Use a different company file" (company_file_url, else None). Nothing (visible
+    False) for a row QuBe Sync never made: offer Connect then."""
 
     def __init__(self, connection, onboarding_url_for, company_file_url_for):
         # type: (Any, Callable[[Any], str], Callable[[Any], str]) -> None
         self.connection = connection
         self.connection_id = connection.id
-        self.visible = bool(connection.set_up())
+        # "Set up QuickBooks again" once QuBe Sync has made it, set up or not (pending after a
+        # company file change, or its setup cancelled); nothing for a row it never made.
+        self.visible = bool(connection.set_up_again())
         self.set_up_again_url = onboarding_url_for(connection) if self.visible else None
         self.company_file_url = company_file_url_for(connection) if connection.company_file_switchable() else None
+
+
+class ReviewLinkView(object):
+    """One link under review: its id, text (its record, the name it was kept with and
+    QuickBooks' name now) and the confirm and reject URLs."""
+
+    def __init__(self, link, text, confirm_url, reject_url):
+        # type: (Any, str, str, str) -> None
+        self.link = link
+        self.id = link.id
+        self.text = text
+        self.confirm_url = confirm_url
+        self.reject_url = reject_url
+
+
+class ReviewLinksView(object):
+    """A connection's links the new company file has under another name, for the customer to
+    settle: links (ReviewLinkViews, the oldest REVIEW_LINKS_SHOWN), connection_id, and visible
+    (False when none is under review). label(record), optional, gives a record's words, else its
+    model's name."""
+
+    def __init__(self, connection, confirm_url_for, reject_url_for, label=None):
+        # type: (Any, Callable[[Any, Any], str], Callable[[Any, Any], str], Optional[Callable[[Any], str]]) -> None
+        from ._store import QUICKBOOKS_RECORD
+
+        store = connection._kit_store
+        rows = store.filter(
+            QUICKBOOKS_RECORD,
+            order=["id"],
+            limit=connection.REVIEW_LINKS_SHOWN,
+            connection_id=connection.id,
+            review_since__not=None,
+        )
+        self.connection_id = connection.id
+        self.links = []  # type: List[ReviewLinkView]
+        for link in rows:
+            record = link.record
+            if label is not None and record is not None:
+                words = str(label(record))
+            elif record is not None:
+                words = _model_name(record)
+            else:
+                words = str(link.kind or "").replace("_", " ").capitalize()
+            text = t(
+                "connection.review_links.renamed",
+                record=words,
+                old_name="" if link.name is None else link.name,
+                new_name="" if link.review_name is None else link.review_name,
+            )
+            self.links.append(ReviewLinkView(link, text, confirm_url_for(connection, link), reject_url_for(connection, link)))
+        self.visible = bool(self.links)
+
+
+def _model_name(record):
+    # type: (Any) -> str
+    meta = getattr(record, "_meta", None)
+    name = getattr(meta, "verbose_name", None)  # Django's
+    if name:
+        text = str(name)
+    else:
+        text = re.sub(r"(?<!^)(?=[A-Z])", " ", type(record).__name__).lower()
+    return text[:1].upper() + text[1:]

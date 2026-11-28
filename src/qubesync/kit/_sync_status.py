@@ -32,10 +32,13 @@ class SyncStatus(object):
         type_name, id = store.key_for(record)
         mine = {"connection_id": connection.id, "record_type": type_name, "record_id": id}
         run = store.first(RUN, order=["-created_at", "-id"], operation=str(operation), **mine)
+        link = store.first(QUICKBOOKS_RECORD, order=["-updated_at", "-id"], **dict(CURRENT_LINK, **mine))
         # A run from before the connection switched company file was the old file's.
         if run is not None and _before_file_change(store, run, connection):
-            run = None
-        link = store.first(QUICKBOOKS_RECORD, order=["-updated_at", "-id"], **dict(CURRENT_LINK, **mine))
+            if not run.ended():
+                return cls("sending", run, link)  # being settled with QuBe Sync: on its way, not unsent
+            if not (run.state == "completed" and link is not None):
+                run = None  # it counts once it completed and the record's link checked out here
         return cls(_status_of(store, run, link), run, link)
 
     @classmethod
