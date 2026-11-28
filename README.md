@@ -1101,10 +1101,11 @@ question for every record QuickBooks doesn't have) shows as a block per record, 
 never scrolling sideways: the record's name, its choice (an enum column of up to three options,
 such as create or use, as a segmented control), then only the fields its answers so far call for
 (each column shown while its `when` holds), stacked, a search per record column (sent with the
-row). "Set all to:" sets that choice on every record, and "Use for all N" under a filled search or
-select copies it to the other records that ask it and are still empty. Its inputs are
-`data[<field>][<row key>][<column>]`, and its answer `{"records": {row key: {column: value}}}`
-(`qubesync.kit.rows_data`).
+row). With two records or more the script shows one at a time ("1 of 3", Back, Next). "Set all
+to:" sets that choice on every record, and "Use for the other records too" under a filled search
+or select copies it to the other records that ask it and are still empty, and says so. Its inputs
+are `data[<field>][<row key>][<column>]`, and its answer `{"records": {row key: {column: value}}}`
+(`qubesync.kit.rows_data`; a boolean column true or false).
 
 ### Styling
 
@@ -1131,8 +1132,13 @@ you do.
 FastAPI at `GET qube/assets/<name>`. Elsewhere, serve the two files from
 `qubesync.kit.STATIC_DIR`. Without `stylesheet=True` nothing of ours styles your page.
 
-Every rule in `qubesync.css` is inside `:where()`, so it has no specificity and any rule of yours
-wins. It has no reset and no global styles. Theme it with CSS variables on `:root` or any element
+Every rule in `qubesync.css` is inside `:where()`, so it has no specificity, and it all sits in
+the `components` cascade layer, after declaring `@layer theme, base, components, utilities;`
+(Tailwind's order). Your unlayered CSS and your utility classes win (Tailwind v4's utilities
+included, so `ui_classes` can change a padding or a background), and a reset in `base` (Tailwind
+v4's preflight) doesn't strip it. Tailwind v3's preflight is unlayered and does reset borders,
+button backgrounds and paddings: give those pieces classes, or use v4. It has no reset and no
+global styles. Theme it with CSS variables on `:root` or any element
 around the screens:
 
 ```css
@@ -1165,9 +1171,13 @@ reduce` the movement goes.
 The `ui_classes` setting adds your CSS framework's classes beside the `qube-` ones, by piece:
 
 ```python
+qubesync.kit.configure(ui_classes={  # Tailwind
+    "button": "rounded-md bg-indigo-600 px-3 py-2 text-sm font-semibold text-white",
+    "input": "rounded-md border border-gray-300 px-3 py-2 text-sm",
+})
 qubesync.kit.configure(ui_classes={  # Bootstrap
     "button": "btn btn-primary", "button_secondary": "btn btn-outline-secondary", "input": "form-control",
-    "select": "form-select", "checkbox": "form-check-input", "label": "form-label",
+    "select": "form-select", "checkbox": "form-check-input mt-0", "label": "form-label",
     "error": "alert alert-danger", "status": "alert alert-light", "search_result": "list-group-item list-group-item-action",
 })
 ```
@@ -1177,16 +1187,16 @@ qubesync.kit.configure(ui_classes={  # Bootstrap
 | `question` | the question's `<section>` |
 | `message`, `details` | its sentence, its label/value table |
 | `choice` | each choice's `<form>` |
-| `button`, `button_secondary`, `button_ghost` | the one primary button (a form choice's submit, or a plain question's first choice; the retry button), the secondary ones (other exits, later forms, "Check for updates", "Set all to"'s), and cancel (`button_ghost`, else `button_secondary`) |
-| `picks`, `pick`, `pick_detail`, `pick_action` | the picks' list, each pick's option-row button (never `button`), its detail, its "Use this one" |
-| `choice_footer`, `choice_divider` | the exits' row; the "or" between picks and a form |
+| `button`, `button_secondary`, `button_ghost` | the one primary button (the first offered record's "Use this one", a form choice's submit, or a plain question's first choice; the retry button), the secondary ones (other records, a decline, other exits, later forms, "Check for updates", "Set all to"'s), and cancel (`button_ghost`; without one it takes no host class, keeping the kit's quiet look) |
+| `picks`, `pick`, `pick_detail`, `pick_action` | the picks' list, each pick's option row (never `button`), its detail and lines, its "Use this one" |
+| `choice_footer`, `choice_divider`, `choice_actions` | the exits' row; the "or" between picks and a form; a form choice's button row |
 | `choice_detail`, `choice_description` | a choice's detail (in its button) and description |
 | `field`, `label` | a field's wrapper and its label (and the rows field's) |
 | `input`, `select`, `checkbox` | text, number and search inputs; selects; checkboxes |
 | `search`, `search_results`, `search_result` | a search box's wrapper, its matches' container, each match (made by the script) |
 | `rows`, `row`, `row_header`, `row_fields` | a rows field's list of records, each record, its name, its fields |
 | `segmented`, `segment` | a record's choice as a segmented control, each option |
-| `use_for_all` | the "Use for all N" button under a field |
+| `use_for_all` | the "Use for the other records too" button under a field |
 | `status`, `summary`, `reason`, `detail` | the run status, its few words, why, a failure's detail |
 | `stall` | why it waits on a stalled connection |
 | `error` | a one-shot error |
@@ -1206,17 +1216,20 @@ pieces at the same paths.
 
 | Template | Reads | Renders |
 | --- | --- | --- |
-| `qubesync/question/question.html` | `question` | the section: error, message, details, choices |
+| `qubesync/question/question.html` | `question` | the section: error, message, details, choices by where they show |
 | `qubesync/question/message.html`, `details.html` | `question` | the sentence; the label/value rows |
-| `qubesync/question/picks.html`, `pick.html` | `question`; `question`, `choice` | the picks' list; one pick, a form posting `choice` |
-| `qubesync/question/choice.html` | `question`, `choice` | a form or exit choice: a form posting `choice` and `data[...]` with your CSRF token |
-| `qubesync/question/footer.html` | `question` | the exits' row |
+| `qubesync/question/picks.html`, `pick.html` | `question`; `question`, `choice` | the picks' list; one pick, a form posting `choice` (an offered record's "Use this one" its only target; a search's slot, `choice.slot`, hidden until the script fills it) |
+| `qubesync/question/choice.html` | `question`, `choice`, `exits`, `detached` | a form or exit choice: a form posting `choice` and `data[...]` with your CSRF token; a form choice ends in its button row, holding `exits` (the joined form's); `detached`, only the form, for a button elsewhere |
+| `qubesync/question/submit.html`, `exit_button.html` | `choice`; `exit_choice` | a choice's own submit; an exit's button in a form's row (`form=`) |
+| `qubesync/question/inline_search.html` | `question`, `choice` | a search under offered records: its box alone, no submit |
+| `qubesync/question/disclosure.html` | `question`, `choice` | a form behind "or <its label>…" after a promoted row (a name clash's rename) |
+| `qubesync/question/footer.html` | `question` | the exits' row: cancel at the start, the rest at the end |
 | `qubesync/question/field.html` | `field`, `control` | a field's wrapper and label around its control (HTML) |
 | `qubesync/question/fields/text.html`, `number.html`, `boolean.html`, `select.html`, `search.html`, `rows.html` | `field` | one field, by `field.type` |
 | `qubesync/question/rows/row.html` | `rows`, `row` | one record: its name, its choice, its fields |
 | `qubesync/question/rows/cell.html` | `cell` | one field of a record (shown while its `when` holds), or what it already has |
 | `qubesync/question/rows/segmented.html` | `field` | a short enum as a segmented control (radios posted as `field.input_name`) |
-| `qubesync/run_status/status.html` | `run_status` | the error, then the status: summary, detail, buttons |
+| `qubesync/run_status/status.html` | `run_status` | the status: summary, the error, detail, buttons (only the error before it's sent) |
 | `qubesync/run_status/summary.html`, `detail.html`, `stall.html`, `retry.html`, `redeliver.html` | `run_status` | each part (`stall.html` while its connection is stalled) |
 | `qubesync/error.html` | `message` | a one-shot error |
 
@@ -1225,20 +1238,32 @@ The field pieces build their control and include `field.html` with it (Jinja: `{
 they read are view-models, plain Python objects in `qubesync.kit`. Their fields are the contract,
 kept stable across versions (qube_rails' names, in snake_case, without its `?`):
 
-- `QuestionView`: `picks`, `forms`, `exits`, `plain` (see below), `message`, `details` (each
+- `QuestionView`: `picks`, `searches`, `alongside`, `forms`, `disclosed`, `exits`, `plain`,
+  `joined_form` (see below), `form_rows` (each form with `divided` and its `exits`, for a template
+  that can't call), `offered_count`, `matches`, `roles`, `divided(choice, n)`,
+  `mid_sentence(label)`, `ui_text(key, **values)`, `error_id`, `message`, `details` (each
   `label`, `value`), `choices`, `token`, `action_url`, `search_url`, `error` (QuBe Sync's refusal,
-  or `None`), `prompt` (as QuBe Sync sent it).
-- `ChoiceView`: `id`, `label`, `detail`, `description`, `fields`, `index`, `action_url`,
-  `secondary` (cancel), `kind` (`"pick"`, `"form"` or `"exit"`), `style` (its button's:
-  `"primary"`, `"secondary"`, `"ghost"`, or `None` for a pick) and `button_piece` (its
-  `ui_classes` piece).
+  or `None`), `refused_choice` and `refused_values` (a refused answer's, for this question),
+  `prompt` (as QuBe Sync sent it).
+- `ChoiceView`: `id`, `role` (QuBe Sync's: `pick`, `search`, `decline`, `cancel`, `answer`, or
+  `None`), `label`, `title`, `action`, `detail`, `lines`, `facts` (each `label`, `value`),
+  `description`, `fields`, `index`, `action_url`, `cancel` (and `secondary`, the same), `kind`
+  (`"pick"`, `"form"` or `"exit"`), `style` (its button's: `"primary"`, `"secondary"`,
+  `"ghost"`, or `None` for a pick that's a button whole), `button_piece` (its `ui_classes`
+  piece), `form_id`, `label_id`, `rows`, `waits_for_pick`, `refused`, `row` (it says what it is
+  as a row), `detail_parts(text=None)`, `line_parts`, `disclose_text`, `data` and `slot` (a
+  `PickedView`, the row a search box's pick fills).
 - `FieldView`: `name`, `input_name` (post your value under it), `dom_id`, `type` (`text`,
-  `number`, `boolean`, `select`, `search` or `rows`), `label`, `required`, `options` (a select's,
-  each `value` and `label`), `kind` (a search's record kind), `search_url`, `search_field`,
-  `row_key`, `when`, `rows` (a `RowsView`), `disabled`, `template`, and `labelled`, `cell` (a rows
-  field's) and `segmented` (a cell's enum of up to three options).
+  `number`, `boolean`, `select`, `search` or `rows`), `label`, `required`, `optional` (its label
+  says "(optional)"), `options` (a select's, each `value` and `label`), `option_rows`, `value`
+  (what it starts with: a column's default, or what a refused answer had) and `text_value`,
+  `selected(option)`, `invalid` and `error_id` (in a refused answer: `aria-invalid`, described by
+  the refusal), `inline` and `placeholder` (a search box under offered records), `kind` (a
+  search's record kind), `search_url`, `search_field`, `row_key`, `when`, `rows` (a `RowsView`),
+  `disabled`, `template`, and `labelled`, `cell` (a rows field's) and `segmented` (a cell's enum
+  of up to three options).
 - `RowsView`: `name`, `label`, `input_name`, `search_url`, `columns` (FieldViews), `rows`,
-  `set_all` (the column "Set all to:" sets, or `None`). `RowView`: `key`, `label`, `detail`,
+  `set_all` (the column "Set all to:" sets, or `None`), `ui_text(key, **values)`, `step_text`. `RowView`: `key`, `label`, `detail`,
   `values`, `values_json`, `index`, `header_id`, `cells` (the columns it asks or already has a
   value for), `segmented_cells`, `field_cells`. `CellView`: `column`, `label`, `field` (`None` for
   a value the record already has), `preset` (that value, read-only), `when`, `when_json`,
@@ -1253,13 +1278,47 @@ kept stable across versions (qube_rails' names, in snake_case, without its `?`):
   `RunStatusView.from_sync(sync, retry_url_for, redeliver_url_for, error=, connection=)` takes the
   connection the page is about, else the latest run's.
 
-Choices show by kind. A pick (an item of a `choose` list: an id ending `:<n>`, no fields) is a
-quiet option row ending "Use this one"; with no picks, a plain choice before the first form is one
-too (a name clash's "Use the existing record"). Each form choice (one with fields) is its own
-section, "or" between it and what comes before, its submit the one filled button (only the first
-form's; later ones are secondary). The exits (none of these, cancel) sit in a row under a hairline,
-cancel as a ghost. A question with neither picks nor forms keeps its choices in one row, the first
-primary. So a screen never has more than one filled button. The form gets
+Choices show by the `role` QuBe Sync sends with each (`data-qube-choice-role` on the form),
+qube_rails 0.3.0's layout:
+
+- **Offered records, a decline and a search at once.** The offered records (`role: pick`) are
+  option rows on a quiet fill, with no heading of their own (the question's message says what
+  they are); each ends in a "Use this one" button, the row's only target, described by the
+  record's name. Without a decline the first record's is the main action; beside a decline every
+  record's button and the decline are secondary. A decline that says what it is as a row (title,
+  action, lines: "Riverbend · new customer in QuickBooks · Add as new") is a row among the
+  records; any other ("None of these") is a button just under them (`question.alongside`).
+- **A search beside offered records** is its box alone under them ("Search QuickBooks…",
+  `question.searches`), with no submit: picking a match answers nothing yet. The match shows as
+  a row like the offered ones (a slot rendered hidden and empty, `PickedView`), focused, and the
+  box empties for another search. A search that finds nothing makes the decline the main action.
+  Without offered records a search is a section of its own, its "Use this one" shown once a match
+  is picked.
+- **A name clash leads with the existing record**: a choice about one record (`title`, `action`,
+  `lines`, `facts`) shows as a row, "Use existing" the main action, and adding it under another
+  name waits behind "or add it under another name…" (`question.disclosed`, a `<details>`).
+  Opened, its submit is the main action; a refusal of its answer opens it.
+- **One button row.** A form choice ends in a button row: cancel at the start, as a ghost; the
+  submit at the end. With one form, no picks and no exit with a description
+  (`question.joined_form`), the exits' buttons join that row, submitting their own hidden forms
+  through `form=`, so it works without the script. Otherwise the exits have their own row, laid
+  out the same way, stacked with cancel last when they have descriptions.
+- **A rows field one record at a time**: with two records or more the script shows "1 of 3",
+  Back and Next in the form's button row, and the submit on the last record only. Every record
+  stays in the form, so the answer is still one post. It needs the script: it and its submit are
+  hidden until the script runs, with a `<noscript>` line saying so. A column's `default` starts
+  chosen. "Use for the other records too" fills the others' empty field and says so.
+- Without roles (an older QuBe Sync), choices show by their shape: an id ending `:<n>` with no
+  fields is a pick (a quiet row, a button whole), a choice with fields a form (the first one's
+  submit the one filled button), the rest exits.
+
+A field that isn't required says "(optional)" after its label (not a checkbox), and a select
+starts on "Choose…". No submit or Next is disabled: the browser's own validation says what's
+missing. A refused answer (422) comes back in the question with what was typed in its simple
+fields (text, number, select, checkbox), marked `aria-invalid` and described by the refusal; with
+a session it's kept under `qubesync.kit.REFUSAL_KEY` (at most 1,000 characters of values, so it
+fits a cookie session), and FastAPI without sessions keeps it in the error cookie. A screen never
+shows more than one filled button (a closed disclosure's aside). The form gets
 `data-qube-choice-kind`, the button `data-qube-button` (its style).
 
 A field override posts its value as `field.input_name`, so the route reads it as it reads ours: a
@@ -1267,12 +1326,12 @@ checkbox `"true"`, a number as typed, a rows cell `data[<field>][<row key>][<col
 
 #### The behaviour script
 
-`question.js` is qube_rails' script, unchanged: one set of listeners on `document`, keyed only on
+`question.js` is qube_rails 0.3.0's script, unchanged: one set of listeners on `document`, keyed only on
 `data-qube-*` attributes, so it works on any markup that carries them, needs no build and no CSP
 nonce (it's a file, not an inline script), and loads once however often it's included. Its
 contract (the search box, the rows field, a form whose required fields are all searches, the
 storyboard's copy buttons) is qube_rails' README's "The behaviour script". A custom combobox can
-skip it: `GET <question.action_url>/search?field=<field>&q=<2 to 100 characters>[&row=<row key>]`
+skip it: `GET <question.action_url>/search?field=<field>&q=<empty, or 2 to 100 characters>[&row=<row key>]`
 answers `[{"value", "label", "detail"}]` (at most 20, behind your sign-in); post the picked `value`
 under `field.input_name`.
 
@@ -1323,7 +1382,13 @@ qubesync.kit.configure(messages={
 | `connection.set_up_again`, `connection.use_different_company_file` | Set up QuickBooks again; Use a different company file | `qube_manage_connection`'s buttons |
 | `errors.answer_refused`, `errors.answer_refused_with` | That answer couldn't be used. Check it and try again.; That answer couldn't be used: %{detail} | an answer QuBe Sync refused (422) |
 | `question.set_all` | Set all to: | before a rows field's buttons that set every record's choice |
-| `question.use_for_all` | Use for all %{count} | under a filled field other records ask too |
+| `question.use_for_all` (`.one`, `.other`) | Use for the other record too; Use for the other %{count} records too | under a filled field other records ask too (a plain string for the key still works) |
+| `question.used_for_all` (`.one`, `.other`) | Also filled in on the other record.; Also filled in on the other %{count} records. | after it's pressed |
+| `question.choose`, `question.optional` | Choose…; (optional) | a select's first option; after a label that isn't required |
+| `question.needs_script` | Answering this needs JavaScript. … | a rows field without the script |
+| `question.step`, `question.back`, `question.next` | %{position} of %{count}; Back; Next | a rows field's steps |
+| `question.disclose_choice`, `question.search_quickbooks` | or %{label}…; Search QuickBooks… | a disclosed form's summary; a search box under offered records |
+| `question.search_changed` | This question has changed. Reload the page to see the latest. | a search answered 409 |
 | `question.or` | or | between picks and a form choice |
 | `question.use_pick` | Use this one | at the end of each pick's row |
 | `question.pick_a_match` | Pick one of the matches. | a search box with text but no pick, on submit |
@@ -1487,10 +1552,8 @@ storyboard's, `asset(name)` a static file's path and type, and the pieces need `
 qube_rails tells a record's pages to refresh (Turbo 8 page refreshes over Action Cable) when an
 event changes its run. Django, Flask and FastAPI have nothing that does that out of the box, so
 the kit doesn't: a reload shows the next question or the ending. For the same reason a
-connection's stall, resume or company file change doesn't refresh its records' pages. The
-question screen's 0.2.1 and later layout (offered records, a decline and a search at once, a
-rows field one record at a time, a name clash's existing record first) isn't ported yet: the
-Python screens show choices by their shape, as qube_rails 0.2.0 did. The wording is one dict for the
+connection's stall, resume or company file change doesn't refresh its records' pages.
+`qube_assets` doesn't add `data-turbo-track` (a Turbo Drive concern). The wording is one dict for the
 process (the `messages` setting), not Rails I18n's per-request locales.
 
 ### Storage

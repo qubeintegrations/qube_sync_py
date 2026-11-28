@@ -13,7 +13,8 @@ It's a minor version because, before 1.0, a change to what a reader returns goes
 number. Code that compared it with a str (`event.error == "text"`), called str methods on it or
 concatenated it stops working; use `event.error.message` (or `str(event.error)`).
 
-The integration kit catches up with qube_rails 0.2.1 and its unreleased company-file change.
+The integration kit catches up with qube_rails 0.3.0: its 0.2.1 behaviour, the company-file
+change and the question screen's redesign.
 Migrate before this version serves any traffic: Django `python manage.py migrate qubesync`
 (`0004_connection_type_and_company_file`); SQLAlchemy, autogenerate an Alembic revision and
 upgrade. It adds `qube_connections.connection_type`, `company_file_changed_at` and
@@ -59,6 +60,53 @@ without the migration every sync fails.
 - Kit: `Run.error_detail` is the error's `hint`, else its `detail`.
 - Kit: a rows field's boolean columns answer `true` or `false`, not the text `"true"`, and the
   search route passes an empty `q` through (the list's first records).
+- Kit, the question screen as qube_rails 0.3.0 draws it (both template sets, the view-models,
+  `question.js` and `qubesync.css`, with qube_rails' markup classes, so one stylesheet fits):
+  - choices laid out by the `role` QuBe Sync sends (`ChoiceView.role`, `data-qube-choice-role`):
+    offered records, a decline and a search at once. The offered records are option rows on a
+    quiet fill, each "Use this one" the row's only target (`.qube-pick` is a `div` holding the
+    submit, described by the record's name); without a decline the first is the main action,
+    beside one every record's button and the decline are secondary. A decline that says what it
+    is as a row (`title`, `action`, `lines`) is a row among them, any other a button just under
+    them (`QuestionView.alongside`, `.qube-choice-alongside`). A search beside them is its box
+    alone (`QuestionView.searches`, `question/inline_search.html`, "Search QuickBooks…"); its
+    pick shows as a row of its own (`PickedView`, `ChoiceView.slot`, `data`). Without roles
+    (an older QuBe Sync) choices show by their shape, as before.
+  - a name clash leads with the existing record's row (`title`, `action`, `lines`, `facts`:
+    `FactView`, `.qube-pick-line`, `.qube-pick-facts`), "Use existing" the main action, adding
+    it under another name behind "or add it under another name…" (`QuestionView.disclosed`,
+    `question/disclosure.html`), opened by a refusal of its answer.
+  - one button row (`.qube-choice-actions`, new piece `choice_actions`): cancel at the start as
+    a ghost, the submit at the end; with one form and no picks the exits join it through `form=`
+    (`QuestionView.joined_form`, `question/submit.html`, `question/exit_button.html`). The exits'
+    own row puts cancel at the start too. A ghost button with no `button_ghost` piece takes no
+    host class (it took `button_secondary`'s).
+  - a rows field of two records or more shows one at a time ("1 of 3", Back, Next in the button
+    row; `question.step`, `.back`, `.next`), needs the script (hidden until it runs, a
+    `<noscript>` line, `question.needs_script`), starts a column at its `default`, shows no
+    heading for a blank label, and "Use for the other record(s) too" says what it did
+    (`question.use_for_all` and `question.used_for_all`, each `.one` and `.other`; a plain
+    string for the key still works).
+  - a field that isn't required says "(optional)" (`question.optional`), a select starts on
+    "Choose…" (`question.choose`), no submit or Next is disabled, and a search answered 409 says
+    the question changed (`question.search_changed`).
+  - a refused answer (422) comes back in the question with what was typed in its text, number,
+    select and checkbox fields, marked `aria-invalid` and described by the refusal
+    (`Reply.refusal`, `qubesync.kit.REFUSAL_KEY` in a session, at most 1,000 characters of
+    values; FastAPI without sessions keeps it in the error cookie), shown only on the question it
+    was for (`QuestionView.refused_choice`, `refused_values`, `error_id`; `FieldView.value`,
+    `invalid`, `error_id`). `question_context` takes `refusal=`; `take_refusal` in the Django
+    and Flask adapters.
+  - the stylesheet sits in the `components` cascade layer after declaring `@layer theme, base,
+    components, utilities;`, so Tailwind v4 utilities and unlayered app CSS win.
+  - the run status shows a one-shot error under its summary, inside the status block.
+  - the storyboard: samples carry roles and QuBe Sync's current wording, the refusal screen keeps
+    what was typed, a rows field's search returns only the row's kind, and the "nothing was sent"
+    notice shows under the question answered.
+  An override of `question.html`, `choice.html`, `pick.html`, `footer.html` or `field.html`
+  copied from 0.4.0 still renders, but keeps the old layout; an override of `pick.html` must
+  render `choice.data` and hide `choice.slot`. Styles keyed on `button.qube-pick` for an offered
+  record need `.qube-pick`.
 - Kit: Connect (`POST quickbooks/connections`) takes `type=realtime` or `type=standard` (else the
   `connection_type` setting; any other answers 422), keeps it on the row, and sends back through
   setup only a never-connected connection of that type.
