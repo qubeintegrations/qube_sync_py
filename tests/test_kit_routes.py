@@ -944,7 +944,7 @@ class TestQuestionTemplate:
 
         assert shown.count('class="qube-question"') == 1
         assert "An older question" not in shown
-        assert "No record has exactly that name" in shown
+        assert "QuickBooks has no customer named exactly" in shown
         assert set(re.findall(r'<form class="qube-choice" method="post" action="([^"]+)"', shown)) == {action}
         assert re.findall(r'name="choice" value="([^"]+)"', shown) == ["use:1", "use", "none", "cancel"]
         assert 'data-qube-search="%s/search"' % action in shown

@@ -54,14 +54,14 @@ class TestQuestionView:
 
         assert view.message == prompt["message"]
         assert view.token == "Vq3kT9xRb2LmW8sZ"
-        assert [(d.label, d.value) for d in view.details] == [("Customer", "Riverbend")]
+        assert view.details == []
         assert [c.id for c in view.choices] == ["use:1", "use", "none", "cancel"]
         assert view.choices[0].detail == "similar name"
         assert view.choices[0].action_url == "/q/1"
         assert view.choices[-1].secondary
         field = view.choices[1].fields[0]
         assert (field.type, field.name, field.input_name, field.dom_id, field.label, field.required) == (
-            "search", "list_id", "data[list_id]", "qube-Vq3kT9xRb2LmW8sZ-1-list_id", "The one to use", True,
+            "search", "list_id", "data[list_id]", "qube-Vq3kT9xRb2LmW8sZ-1-list_id", "Not listed? Search QuickBooks", True,
         )
         assert (field.search_url, field.search_field, field.kind, field.template) == (
             "/q/1/search", "list_id", "customer", "qubesync/question/fields/search.html",
