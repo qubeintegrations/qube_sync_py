@@ -105,6 +105,20 @@ class ConnectionEvents(kit.ConnectionEvents):
     def resumed(self, event):
         ConnectionEvents.calls.append(("resumed", self.connection.id, self.owner.id, self.connection.stall_reason))
 
+    def company_file_changed(self, event):
+        ConnectionEvents.calls.append(("company_file_changed", self.connection.id, self.connection.status))
+
+    def links_checked(self, kind, found, relinked, review, missing, stale_left):
+        ConnectionEvents.calls.append((
+            "links_checked",
+            kind,
+            found,
+            [link.qb_id for link in relinked],
+            [(entry["record"].id, entry["old_name"], entry["new_name"]) for entry in review],
+            [link.record.id for link in missing],
+            stale_left,
+        ))
+
 
 OPERATIONS = {"create_invoice": CreateInvoice, "sync_customer": SyncCustomer, "find_customer": FindCustomer}
 
@@ -480,6 +494,10 @@ class FlaskDriver(Driver):
         def connections_page():
             return "<main>%s</main>" % qube_flask.error_html()
 
+        @app.route("/connections/<int:id>")
+        def connection_page(id):
+            return "<main>%s</main>" % qube_flask.manage_connection_html(world.find(world.Connection, id))
+
         self.app = app
         self.reset()
 
@@ -548,6 +566,13 @@ class FastAPIDriver(Driver):
         @app.get("/connections", response_class=HTMLResponse)
         def connections_page(request: Request):
             return "<main>%s</main>" % qube_fastapi.error_html(request)
+
+        @app.get("/connections/{id}", response_class=HTMLResponse)
+        def connection_page(id: int, request: Request):
+            try:
+                return "<main>%s</main>" % qube_fastapi.manage_connection_html(request, world.find(world.Connection, id))
+            finally:
+                world.Session.remove()
 
         self.app = app
         self.client = TestClient(app)

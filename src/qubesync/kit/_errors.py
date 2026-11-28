@@ -5,6 +5,8 @@ from ..errors import QubeSyncError
 
 __all__ = [
     "CONFIG_FILE",
+    "LinkBeingChecked",
+    "LinkNeedsReview",
     "MissingReference",
     "NotConfigured",
     "NotReady",
@@ -31,6 +33,18 @@ class NotReady(QubeSyncError):
     """A connection's event came before the row's qube_id was saved (create_connection hadn't
     returned yet, or its save hadn't committed: a simulated connection sends
     connection.connected at once). The job raises it so the queue retries once it's there."""
+
+
+class LinkBeingChecked(NotReady):
+    """Operation.start or Request.queue for a record whose link waits for its check after a
+    company file change (Connection.checking_link). Try again once it's settled; a job can retry
+    on it."""
+
+
+class LinkNeedsReview(NotReady):
+    """The same for a record whose link the new company file has under another name: the app
+    settles it with Connection.confirm_link or reject_link (README, "A different company
+    file")."""
 
 
 class NotConnected(QubeSyncError, ValueError):

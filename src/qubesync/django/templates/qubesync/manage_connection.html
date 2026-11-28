@@ -1,0 +1,15 @@
+{# A set-up connection's actions: "Set up QuickBooks again" and, unless it's simulated, "Use a different company file" (manage, a ManageConnectionView). Nothing while it isn't set up. #}{% load qubesync %}
+{% if manage.visible %}
+<div class="qube-manage-connection" id="qube-manage-connection-{{ manage.connection_id }}">
+<form class="qube-set-up-again-form" method="post" action="{{ manage.set_up_again_url }}">
+  {% csrf_token %}
+  <button type="submit" class="{% qube_classes "button_secondary" "qube-set-up-again" %}">{% qube_t "connection.set_up_again" %}</button>
+</form>
+{% if manage.company_file_url %}
+<form class="qube-use-different-company-file-form" method="post" action="{{ manage.company_file_url }}">
+  {% csrf_token %}
+  <button type="submit" class="{% qube_classes "button_secondary" "qube-use-different-company-file" %}">{% qube_t "connection.use_different_company_file" %}</button>
+</form>
+{% endif %}
+</div>
+{% endif %}

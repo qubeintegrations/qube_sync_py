@@ -150,7 +150,7 @@ def test_patterns_takes_another_sign_in():
     urls.patterns(sign_in=staff_only)
 
     assert sorted(seen) == [
-        "answer", "connect", "disconnect", "disconnect_form", "onboarding", "redeliver", "retry_start", "search",
+        "answer", "company_file", "connect", "disconnect", "disconnect_form", "onboarding", "redeliver", "retry_start", "search",
         "storyboard", "storyboard", "storyboard_answer", "storyboard_search",
     ]
 

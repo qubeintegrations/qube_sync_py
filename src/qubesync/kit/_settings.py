@@ -190,7 +190,11 @@ class Settings(object):
         """The operation class for a slug, or None when none of your operations has it. A
         class named by its dotted path is imported here, at first use. A fixed list, so a
         class is never looked up from anything a request says. Raises NotConfigured when
-        operations isn't set."""
+        operations isn't set. The kit's own link checks (LinkCheck) need no entry."""
+        if isinstance(slug, str) and slug.startswith("qubesync.check_links:"):
+            from ._link_check import LinkCheck
+
+            return LinkCheck.for_slug(slug)
         operations = self.operations
         value = operations.get(slug) if isinstance(slug, str) else None
         if value is None:

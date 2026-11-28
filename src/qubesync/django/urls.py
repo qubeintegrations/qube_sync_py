@@ -35,6 +35,8 @@ def patterns(sign_in=None):
         # your app: it tells the connection by webhook.
         path("quickbooks/connections", sign_in(views.connect), name="connections"),
         path("quickbooks/connections/<str:id>/onboarding", sign_in(views.onboarding), name="connection_onboarding"),
+        # Its "Use a different company file": QuBe Sync's page for switching it to another file.
+        path("quickbooks/connections/<str:id>/company_file", sign_in(views.company_file), name="connection_company_file"),
         # Disconnect: DELETE, or a form's POST to .../disconnect.
         path("quickbooks/connections/<str:id>", sign_in(views.disconnect), name="connection"),
         path("quickbooks/connections/<str:id>/disconnect", sign_in(views.disconnect_form), name="connection_disconnect"),

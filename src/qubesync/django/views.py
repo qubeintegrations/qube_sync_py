@@ -11,6 +11,7 @@ from .. import kit
 __all__ = [
     "connect",
     "onboarding",
+    "company_file",
     "disconnect",
     "disconnect_form",
     "run_webhook",
@@ -69,6 +70,13 @@ def onboarding(request, id):
     # type: (HttpRequest, str) -> HttpResponse
     """POST quickbooks/connections/<id>/onboarding: qubesync.kit.onboarding."""
     return response(kit.onboarding(request, id))
+
+
+@require_POST
+def company_file(request, id):
+    # type: (HttpRequest, str) -> HttpResponse
+    """POST quickbooks/connections/<id>/company_file: qubesync.kit.company_file."""
+    return response(kit.company_file(request, id))
 
 
 @require_http_methods(["DELETE"])

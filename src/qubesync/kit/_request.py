@@ -49,7 +49,8 @@ class Request(object):
         # type: (Any, Any) -> Any
         """The QueuedRequest for record (saved) on connection (one with a qube_id). While the
         last one hasn't ended it's returned (row.reused), sent again first if QuBe Sync never
-        confirmed it."""
+        confirmed it. Raises LinkBeingChecked (or LinkNeedsReview) for a record whose link waits
+        for its check after a company file change."""
         if not (getattr(connection, "_kit_store", None) is not None and getattr(connection, "qube_id", None)):
             raise NotConnected(
                 "QuBe Sync: %s.queue needs a connection QuBe Sync has made (one with a qube_id): "
@@ -57,6 +58,7 @@ class Request(object):
             )
         if not cls.slug or not cls.operation:
             raise NotImplementedError("%s needs its operation and slug" % cls.__name__)
+        connection.wait_for_link_check(record, cls.__name__)
 
         row, params_error = cls._claim(record, connection)
         if params_error is not None:

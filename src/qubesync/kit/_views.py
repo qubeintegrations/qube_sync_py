@@ -20,6 +20,7 @@ __all__ = [
     "DetailView",
     "OptionView",
     "RunStatusView",
+    "ManageConnectionView",
     "STALL_REASONS",
     "qube_classes",
 ]
@@ -477,7 +478,8 @@ class RunStatusView(object):
     (a few words, for the pill), reason (why it failed or was cancelled, a sentence), detail
     (what to do about a failure), quiet_text, retry_url and redeliver_url (None when the button
     doesn't apply), error, stall (the stalled connection's reason while a sending status waits
-    on it) and stall_text."""
+    on it), stall_text, headline (an ended run's sentence for a person, when reason doesn't
+    already say why) and with_errors (an outcome such as pushed_with_errors)."""
 
     def __init__(
         self,
@@ -491,8 +493,10 @@ class RunStatusView(object):
         redeliver_url=None,
         error=None,
         stall=None,
+        headline=None,
+        with_errors=False,
     ):
-        # type: (str, Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]) -> None
+        # type: (str, Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], Optional[str], bool) -> None
         self.status = str(status)
         self.state = state
         self.summary = summary
@@ -503,6 +507,8 @@ class RunStatusView(object):
         self.redeliver_url = redeliver_url
         self.error = error
         self.stall = stall
+        self.headline = headline
+        self.with_errors = with_errors
         if stall:
             self.stall_text = t("status.stalled.%s" % (stall if stall in STALL_REASONS else "other"))  # type: Optional[str]
         else:
@@ -522,6 +528,10 @@ class RunStatusView(object):
             connection = run.connection
         stall = cls.stall_of(connection) if sync.status == "sending" else None
         stuck = run is not None and not stall and run.looks_stuck()
+        headline = None
+        if run is not None and run.ended() and not reason and (getattr(run, "headline", None) or "").strip():
+            headline = run.headline.strip()
+        retry = sync.unconfirmed or (run is not None and run.realtime_required())
         return cls(
             status=sync.status,
             state=state,
@@ -529,10 +539,12 @@ class RunStatusView(object):
             reason=reason,
             detail=detail,
             quiet_text=t("status.quiet") if stuck else None,
-            retry_url=retry_url_for(run) if retry_url_for is not None and sync.unconfirmed else None,
+            retry_url=retry_url_for(run) if retry_url_for is not None and retry else None,
             redeliver_url=redeliver_url_for(run) if redeliver_url_for is not None and stuck else None,
             error=error,
             stall=stall,
+            headline=headline,
+            with_errors=run.with_errors() if run is not None else False,
         )
 
     @staticmethod
@@ -557,4 +569,21 @@ class RunStatusView(object):
             names.append("qube-run-%s" % self.state)
         if self.stall:
             names.append("qube-connection-stalled")
+        if self.with_errors:
+            names.append("qube-run-with-errors")
         return " ".join(names)
+
+
+class ManageConnectionView(object):
+    """A set-up connection's actions, for the page that shows its QuickBooks status: "Set up
+    QuickBooks again" (set_up_again_url) and, unless it's simulated, "Use a different company
+    file" (company_file_url, else None). Nothing (visible False) while it isn't set up: offer
+    Connect then."""
+
+    def __init__(self, connection, onboarding_url_for, company_file_url_for):
+        # type: (Any, Callable[[Any], str], Callable[[Any], str]) -> None
+        self.connection = connection
+        self.connection_id = connection.id
+        self.visible = bool(connection.set_up())
+        self.set_up_again_url = onboarding_url_for(connection) if self.visible else None
+        self.company_file_url = company_file_url_for(connection) if connection.company_file_switchable() else None

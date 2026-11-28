@@ -28,6 +28,7 @@ the qubesync namespace:
 
     POST quickbooks/connections                   connections            behind login_required and CSRF
     POST quickbooks/connections/<id>/onboarding   connection_onboarding  behind login_required and CSRF
+    POST quickbooks/connections/<id>/company_file connection_company_file behind login_required and CSRF
     DELETE quickbooks/connections/<id>            connection             behind login_required and CSRF
     POST quickbooks/connections/<id>/disconnect   connection_disconnect  the same, for a form
     POST webhooks/qube/runs/<id>                  run_webhook            no sign-in, no CSRF (signed)

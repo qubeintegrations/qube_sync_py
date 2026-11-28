@@ -23,6 +23,7 @@ The routes, relative to where they're included (each named, for request.url_for)
 
     POST /quickbooks/connections                   qubesync_connections
     POST /quickbooks/connections/{id}/onboarding   qubesync_connection_onboarding
+    POST /quickbooks/connections/{id}/company_file qubesync_connection_company_file
     DELETE /quickbooks/connections/{id}            qubesync_connection (disconnect)
     POST /quickbooks/connections/{id}/disconnect   qubesync_connection_disconnect (a form's)
     POST /webhooks/qube/runs/{id}                  qubesync_run_webhook (no sign-in)
@@ -74,6 +75,7 @@ __all__ = [
     "question_html",
     "run_status_html",
     "error_html",
+    "manage_connection_html",
     "assets_html",
     "add_templates",
     "take_error",
@@ -256,6 +258,10 @@ def routers():
     def onboarding(id: str, request: Request) -> Response:
         return _response(_unit(kit.onboarding, request, id))
 
+    @connections.post("/quickbooks/connections/{id}/company_file", name="qubesync_connection_company_file")
+    def company_file(id: str, request: Request) -> Response:
+        return _response(_unit(kit.company_file, request, id))
+
     @connections.delete("/quickbooks/connections/{id}", name="qubesync_connection")
     def disconnect(id: str, request: Request) -> Response:
         return _response(_unit(kit.disconnect, request, id, request.headers.get("referer"), _host(request)), request)
@@ -396,7 +402,8 @@ def add_templates(templates):
     """Lets a Jinja2Templates (or a jinja2 Environment) find qubesync/question.html and
     qubesync/run_status.html, after its own directories, so yours come first, and registers
     qube_question(request, record, operation), qube_run_status(request, record, operation),
-    qube_sync_status(record, operation), qube_error(request) and qube_assets(request,
+    qube_sync_status(record, operation), qube_error(request), qube_manage_connection(request,
+    connection) and qube_assets(request,
     stylesheet=False) as its globals (with qube_classes and qube_t, which the pieces call). The
     storyboard renders with the templates it was last given."""
     from jinja2 import ChoiceLoader, FileSystemLoader
@@ -417,6 +424,9 @@ def add_templates(templates):
         ),
         qube_sync_status=sync_status,
         qube_error=lambda request, **context: error_html(request, templates=env, **context),
+        qube_manage_connection=lambda request, connection, **context: manage_connection_html(
+            request, connection, templates=env, **context
+        ),
     )
     return templates
 
@@ -456,6 +466,18 @@ def run_status_html(request, record, operation, connection=None, templates=None,
     """qubesync/run_status.html rendered for record. context adds to it (csrf_token)."""
     values = dict(run_status_context(request, record, operation, connection), request=request, **context)
     return _render(templates, "qubesync/run_status.html", values)
+
+
+def manage_connection_html(request, connection, templates=None, **context):
+    # type: (Request, Any, Any, **Any) -> Markup
+    """qubesync/manage_connection.html: a set-up connection's "Set up QuickBooks again" and,
+    unless it's simulated, "Use a different company file"."""
+    manage = kit.ManageConnectionView(
+        connection,
+        lambda c: _path(request, "qubesync_connection_onboarding", c),
+        lambda c: _path(request, "qubesync_connection_company_file", c),
+    )
+    return _render(templates, "qubesync/manage_connection.html", dict(manage=manage, request=request, **context))
 
 
 def error_html(request, templates=None, **context):

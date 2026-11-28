@@ -4,6 +4,7 @@ framework's response. An app on another framework can do the same.
 
     POST quickbooks/connections                  connect: a connection for the signed-in account
     POST quickbooks/connections/<id>/onboarding  onboarding: one of its connections, through setup again
+    POST quickbooks/connections/<id>/company_file  company_file: one of its connections, to another company file
     DELETE quickbooks/connections/<id>           disconnect: one of its connections, deleted
     POST quickbooks/connections/<id>/disconnect  disconnect too, for an HTML form (no DELETE)
     POST webhooks/qube/runs/<id>                 receive("run", ...): a run's webhooks
@@ -31,6 +32,7 @@ from urllib.parse import urlparse
 from .. import webhooks
 from ..v2 import APIError
 from ._defaults import client
+from ._errors import RealtimeRequired
 from ._messages import MESSAGES, t
 from ._job import CONNECTION_KIND, REQUEST_KIND, RUN_KIND, enqueue_in_process
 from ._operation import NETWORK_ERRORS
@@ -44,6 +46,7 @@ log = logging.getLogger("qubesync.kit")
 __all__ = [
     "Reply",
     "CHANGED",
+    "MOVED_ON",
     "NOT_STARTING",
     "NOT_QUIET",
     "REDELIVERY_REFUSED",
@@ -56,6 +59,7 @@ __all__ = [
     "receive",
     "connect",
     "onboarding",
+    "company_file",
     "disconnect",
     "answer",
     "search",
@@ -83,6 +87,7 @@ __all__ = [
 # What the page says when a route can't, as message keys (qubesync.kit.t; the messages
 # setting rewords them).
 CHANGED = "errors.question_changed"
+MOVED_ON = "errors.question_moved_on"
 NOT_STARTING = "errors.not_starting"
 NOT_QUIET = "errors.not_quiet"
 REDELIVERY_REFUSED = {409: "errors.no_update_yet", 429: "errors.checked_just_now"}
@@ -212,7 +217,9 @@ def connect(request, form, referer=None, host=None, production=True):
     # type: (Any, Mapping[str, Any], Optional[str], Optional[str], bool) -> Reply
     """POST quickbooks/connections, from a "Connect QuickBooks Desktop" button, with an
     optional name: the account's newest never-connected connection back through setup, or a
-    new one (none yet, or new=1). With simulated=1, unless production (the production
+    new one (none yet, or new=1). type is "realtime" or "standard" (default: the
+    connection_type setting); any other answers 422, and only a never-connected connection of
+    that type is sent back through setup. With simulated=1, unless production (the production
     setting, else the adapter's guess), a new connection to a simulated company file, and back
     to referer. The README's "Routes" has the details."""
     account = _signed_in_account(request)
@@ -220,6 +227,10 @@ def connect(request, form, referer=None, host=None, production=True):
         return Reply(401, text="Sign in to connect QuickBooks Desktop.")
     if str(form.get("simulated") or "") == "1":
         return _connect_simulated(account, form, referer, host, settings().get("production", production))
+
+    type_name = str(form.get("type") or "") or settings().connection_type
+    if type_name not in ("realtime", "standard"):
+        return Reply(422, text="type is realtime or standard.")
 
     store = current_store()
     if str(form.get("new") or "") != "1":
@@ -230,11 +241,14 @@ def connect(request, form, referer=None, host=None, production=True):
             owner_type=owner_type,
             owner_id=owner_id,
             status=("pending", "setup_cancelled"),
+            connection_type=type_name,
         )
         if waiting is not None:
             return _send_to_setup(waiting)
 
-    made = store.create(CONNECTION, owner=account, name=_connection_name(form), status="pending")
+    made = store.create(
+        CONNECTION, owner=account, name=_connection_name(form), status="pending", connection_type=type_name
+    )
     return _send_to_setup(made, fresh=True)
 
 
@@ -243,7 +257,9 @@ def _connect_simulated(account, form, referer, host, production):
     if production is not False:
         return Reply(404, text="Not found.")
 
-    made = current_store().create(CONNECTION, owner=account, name=_connection_name(form), status="pending")
+    made = current_store().create(
+        CONNECTION, owner=account, name=_connection_name(form), status="pending", connection_type="simulated"
+    )
     created = client().create_connection(webhook_url=made.webhook_url, name=made.name, type="simulated")
     made.qube_id = created["id"]
     made._kit_store.save(made, fields=["qube_id"])
@@ -265,6 +281,24 @@ def onboarding(request, connection_id):
     if not _owned(found, owner_type, owner_id):
         return Reply(404, text="Not found.")
     return _send_to_setup(found)
+
+
+def company_file(request, connection_id):
+    # type: (Any, Any) -> Reply
+    """POST quickbooks/connections/<id>/company_file: sends the customer to switch one of the
+    signed-in account's connections to another company file (its links.company_file, renewed
+    as onboarding's is). QuBe Sync then sends connection.company_file_changed. A simulated
+    connection, or one QuBe Sync never answered, answers 404, as another account's does."""
+    account = _signed_in_account(request)
+    if account is None:
+        return Reply(401, text="Sign in to connect QuickBooks Desktop.")
+
+    store = current_store()
+    owner_type, owner_id = store.key_for(account)
+    found = store.get(CONNECTION, connection_id)
+    if not _owned(found, owner_type, owner_id) or not found.qube_id or found.simulated():
+        return Reply(404, text="Not found.")
+    return _send_to_setup(found, link="company_file")
 
 
 def disconnect(request, connection_id, referer=None, host=None):
@@ -332,11 +366,12 @@ def _connection_name(form):
     return name[:255] or None
 
 
-def _send_to_setup(connection, fresh=False):
-    # type: (Any, bool) -> Reply
+def _send_to_setup(connection, fresh=False, link="onboarding"):
+    # type: (Any, bool, str) -> Reply
     # fresh: a row this request wrote, which no earlier create can have been made for. Any
     # other row without an id may have an earlier create that landed before its id was saved:
-    # that connection, not a second one.
+    # that connection, not a second one. link: the connection's link to send them to, else its
+    # onboarding.
     if not fresh and not connection.qube_id:
         connection.adopt_qube_connection()
     api = client()
@@ -345,13 +380,14 @@ def _send_to_setup(connection, fresh=False):
         made = api.regenerate_onboarding(connection.qube_id)
     else:
         made = api.create_connection(
-            webhook_url=connection.webhook_url, name=connection.name, type=settings().connection_type
+            webhook_url=connection.webhook_url, name=connection.name, type=connection.connection_type
         )
         connection.qube_id = made["id"]
         connection._kit_store.save(connection, fields=["qube_id"])
 
     # 303, so the browser follows the POST with a GET.
-    return Reply(303, location=made["links"]["onboarding"])
+    links = made.get("links") or {}
+    return Reply(303, location=links.get(link) or links["onboarding"])
 
 
 # -- Questions and the start retry -----------------------------------------------------------
@@ -409,7 +445,8 @@ def answer(request, run_id, form, referer=None, host=None):
     its fields, to the question's links.decisions, and sends them back to the page (referer,
     when it's this app's: host), with why when it didn't go through. The question is forgotten
     once it's answered, or once QuBe Sync says it was answered or asked again since (a 409, or
-    a 400 such as not_awaiting_input)."""
+    a 400 such as not_awaiting_input): either way the run has moved past it, so it reads as
+    running until its next webhook. A cancel reads "Cancelling…" until then."""
     found = authorized_run(request, run_id, "an answer or search")
     if isinstance(found, Reply):
         return found
@@ -429,9 +466,9 @@ def answer(request, run_id, form, referer=None, host=None):
         # A field QuBe Sync couldn't take: its errors.detail says which.
         if error.status == 422:
             return back_with_error(refusal(error), 422, referer, host)
-        asked.answered(question.get("token"))
-        return back_with_error(CHANGED, 409, referer, host)
-    asked.answered(question.get("token"), taken=True)
+        asked.answered(question.get("token"), taken=True)
+        return back_with_error(MOVED_ON, 409, referer, host)
+    asked.answered(question.get("token"), taken=True, cancelling=_cancel(picked))
     return Reply(303, location=back(referer, host))
 
 
@@ -463,16 +500,23 @@ def search(request, run_id, args):
         return Reply(error.status, json=[])  # the question has changed (409), say
 
 
-# What a search is asked about: q of 2 to 100 characters, a field name of 1 to 100.
+# What a search is asked about: q of 2 to 100 characters, a field name of 1 to 100. Empty
+# browses (the list's first records, as a box is focused); one letter isn't a search.
 def _searchable(q, field):
     # type: (str, str) -> bool
-    return 2 <= len(q) <= 100 and 1 <= len(field) <= 100
+    return (q == "" or 2 <= len(q) <= 100) and 1 <= len(field) <= 100
+
+
+def _cancel(picked):
+    # type: (Dict[str, Any]) -> bool
+    return picked.get("role") == "cancel" if "role" in picked else picked.get("id") == "cancel"
 
 
 def retry_start(request, run_id, referer=None, host=None):
     # type: (Any, Any, Optional[str], Optional[str]) -> Reply
     """POST qube/runs/<id>/retry_start, from the run status template's "Try sending again"
-    button: sends a start QuBe Sync never confirmed (a run still "starting") again, with the
+    button: sends a start QuBe Sync never confirmed (a run still "starting", or one refused as
+    realtime_required once the connection is upgraded) again, with the
     same reference as its Idempotency-Key (Run.retry_start), so a start that did land answers
     with its run rather than making another. authorize_question decides who may, as for
     answering the run's questions."""
@@ -480,14 +524,14 @@ def retry_start(request, run_id, referer=None, host=None):
     if isinstance(found, Reply):
         return found
     run = found[0]
-    if run.state != "starting":
+    if run.state not in ("starting", "realtime_required"):
         return back_with_error(NOT_STARTING, 409, referer, host)
 
     try:
         run.retry_start()
-    except (APIError,) + NETWORK_ERRORS as error:
-        # Refused (the run is now failed) or no answer again (still unconfirmed): the status on
-        # the page says which.
+    except (APIError, RealtimeRequired) + NETWORK_ERRORS as error:
+        # Refused (the run is now failed), still standard, or no answer again (still
+        # unconfirmed): the status on the page says which.
         log.warning("QuBe Sync: run %s's start retry didn't go through (%s)", run.id, type(error).__name__)
     return Reply(303, location=back(referer, host))
 
@@ -620,6 +664,10 @@ def rows_data(field, form):
             if column["name"] not in (row.get("columns") or []):
                 continue
             text = str(form.get("data[%s][%s][%s]" % (field["name"], row["key"], column["name"])) or "").strip()
+            # A checkbox, as a choice's: true or false (QuBe Sync drops one whose "when" doesn't hold).
+            if column.get("type") == "boolean":
+                values[column["name"]] = text == "true"
+                continue
             if text:
                 values[column["name"]] = number(text) if column.get("type") == "number" else text
         rows[row["key"]] = values

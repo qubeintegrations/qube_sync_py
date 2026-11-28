@@ -13,6 +13,9 @@ MESSAGES = {
     "status.added": "Added to QuickBooks",
     "status.done": "Done",
     "status.done_with": "Done: %{outcome}",
+    "status.done_with_errors": "Done, but some didn't go through",
+    "status.realtime_required": "This company file's connection needs an upgrade to realtime before this can sync.",
+    "status.cancelling": "Cancelling…",
     "status.failed": "Couldn't sync",
     "status.not_started": "it couldn't be sent",
     "status.cancelled": "Cancelled",
@@ -50,6 +53,12 @@ MESSAGES = {
     "errors.question_changed": (
         "This question changed after the page loaded, so your answer wasn't sent. The page now shows the latest."
     ),
+    "errors.question_moved_on": (
+        "This question was already answered or has changed, so your answer wasn't sent. If QuickBooks needs "
+        "anything else, it will ask here."
+    ),
+    "connection.set_up_again": "Set up QuickBooks again",
+    "connection.use_different_company_file": "Use a different company file",
     "errors.answer_refused": "That answer couldn't be used. Check it and try again.",
     "errors.answer_refused_with": "That answer couldn't be used: %{detail}",
     "question.set_all": "Set all to:",

@@ -244,6 +244,68 @@ class TestOnboarding:
         assert client.calls == []
 
 
+class TestConnectType:
+    def test_takes_type_standard_and_sends_back_only_a_never_connected_one_of_that_type(self, http, world, account, client):
+        world.connection(account, qube_id="conn-q-rt", status="pending")
+
+        http.post("/quickbooks/connections", {"type": "standard"}, account=account)
+
+        made = world.all(world.Connection)[-1]
+        assert client.called("create_connection")[0][2]["type"] == "standard"
+        assert made.connection_type == "standard"
+        assert world.count(world.Connection) == 2
+
+        http.post("/quickbooks/connections", {"type": "standard"}, account=account)
+        assert world.count(world.Connection) == 2
+
+    def test_answers_422_for_another_type(self, http, world, account, client):
+        response = http.post("/quickbooks/connections", {"type": "simulated"}, account=account)
+
+        assert response.status == 422
+        assert world.count(world.Connection) == 0
+
+
+class TestCompanyFile:
+    COMPANY_FILE = "https://qubesync.com/connections/c001/company-file?t=abc"
+
+    @pytest.fixture
+    def connection(self, world, account):
+        return world.connection(account)
+
+    def test_renews_its_links_and_sends_them_to_switch_the_company_file(self, http, account, connection, client):
+        client.returns["regenerate_onboarding"] = {"id": QUBE_ID, "links": {"onboarding": ONBOARDING, "company_file": self.COMPANY_FILE}}
+
+        response = http.post("/quickbooks/connections/%s/company_file" % connection.id, account=account)
+
+        assert client.called("update_connection") == [("update_connection", (QUBE_ID,), {"webhook_url": connection.webhook_url})]
+        assert (response.status, response.location) == (303, self.COMPANY_FILE)
+
+    def test_answers_404_for_a_simulated_one_one_quickbooks_sync_never_made_and_another_accounts(self, http, world, account, connection, client):
+        simulated = world.update(world.connection(account, qube_id="conn-q-sim"), connection_type="simulated")
+        unmade = world.connection(account, qube_id=None, status="pending")
+
+        for row, who in ((simulated, account), (unmade, account), (connection, world.account("Someone else"))):
+            assert http.post("/quickbooks/connections/%s/company_file" % row.id, account=who).status == 404
+        assert client.calls == []
+
+    def test_is_behind_the_apps_sign_in(self, http, connection, client):
+        signed_out(http, http.post("/quickbooks/connections/%s/company_file" % connection.id))
+        assert client.calls == []
+
+    def test_a_set_up_connections_page_offers_set_up_again_and_another_company_file(self, http, world, account, connection):
+        shown = http.get("/connections/%s" % connection.id, account=account).text
+        assert 'action="/quickbooks/connections/%s/onboarding"' % connection.id in shown
+        assert 'action="/quickbooks/connections/%s/company_file"' % connection.id in shown
+        assert "Use a different company file" in shown and "Set up QuickBooks again" in shown
+
+        world.update(connection, connection_type="simulated")
+        shown = http.get("/connections/%s" % connection.id, account=account).text
+        assert "Set up QuickBooks again" in shown and "company_file" not in shown
+
+        world.update(connection, status="pending")
+        assert "qube-manage-connection" not in http.get("/connections/%s" % connection.id, account=account).text
+
+
 class TestDisconnect:
     @pytest.fixture
     def connection(self, world, account):
@@ -586,14 +648,23 @@ class TestAnswer:
 
         assert world.reload(run).state == "running"
 
-    def test_leaves_the_state_alone_when_quickbooks_sync_says_it_changed(self, http, world, account, invoice, run, client):
+    def test_reads_as_running_when_quickbooks_sync_says_it_moved_on(self, http, world, account, invoice, run, client):
         run = world.update(run, state="awaiting_input")
         client.raises["answer"] = api_error(409, {"code": "prompt_changed"})
 
         self.answer(http, run, {"choice": "use:1"}, account, invoice)
 
         run = world.reload(run)
-        assert (run.state, run.question) == ("awaiting_input", None)
+        assert (run.state, run.question) == ("running", None)
+
+    def test_reads_cancelling_after_a_cancel_until_the_next_event(self, http, world, account, invoice, run, client):
+        question = dict(QUESTION, choices=QUESTION["choices"] + [{"id": "stop", "label": "Cancel", "role": "cancel", "fields": []}])
+        run = world.update(run, state="awaiting_input", question=question)
+
+        self.answer(http, run, {"choice": "stop"}, account, invoice)
+
+        run = world.reload(run)
+        assert (run.state, run.summary_text) == ("cancelling", "Cancelling…")
 
     def test_sends_an_unticked_checkbox_as_false_and_a_number_it_cant_read_as_typed(self, http, account, invoice, run, client):
         self.answer(http, run, {"choice": "add", "data[count]": "three"}, account, invoice)
@@ -616,7 +687,7 @@ class TestAnswer:
 
         assert response.status == 303
         assert world.reload(run).question is None
-        assert shown_errors(http, invoice, account) == ["This question changed after the page loaded, so your answer wasn't sent. The page now shows the latest."]
+        assert shown_errors(http, invoice, account) == [kit.t("errors.question_moved_on")]
 
     def test_keeps_the_question_and_goes_back_saying_why_for_a_422(self, http, world, account, invoice, run, client):
         client.raises["answer"] = api_error(422, {"detail": "count must be a whole number"})

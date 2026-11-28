@@ -1,7 +1,7 @@
 """The kit's tables through Django's ORM (qubesync.kit._store.Store)."""
 import contextlib
 import datetime
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from django.apps import apps
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
@@ -11,6 +11,7 @@ from django.db.models.functions import Cast
 from django.utils import timezone
 
 from ..kit._store import (
+    CURRENT_LINK,
     CONNECTION,
     NOTIFICATION,
     QUEUED_REQUEST,
@@ -78,6 +79,21 @@ class DjangoStore(Store):
         # type: (Any, int) -> List[Any]
         return list(query.order_by("pk").values_list("pk", flat=True)[:limit])
 
+    def update_all(self, model_name, values, **filters):
+        # type: (str, Dict[str, Any], **Any) -> int
+        rows = _filtered(self.model(model_name)._base_manager.all(), filters)
+        with transaction.atomic(using=self._db()):
+            return rows.update(**values)
+
+    def values(self, model_name, column, **filters):
+        # type: (str, str, **Any) -> List[Any]
+        rows = _filtered(self.model(model_name)._base_manager.all(), filters)
+        return sorted(rows.order_by().values_list(column, flat=True).distinct())
+
+    def count(self, model_name, **filters):
+        # type: (str, **Any) -> int
+        return _filtered(self.model(model_name)._base_manager.all(), filters).count()
+
     def delete_all(self, model_name, **filters):
         # type: (str, **Any) -> int
         rows = _filtered(self.model(model_name)._base_manager.all(), filters)
@@ -87,7 +103,8 @@ class DjangoStore(Store):
     def with_link(self, query, connection_id, linked):
         # type: (Any, Any, bool) -> Any
         query = _queryset(query)
-        found = self._exists(QUICKBOOKS_RECORD, query.model, connection_id=connection_id)
+        # Current links only: a stale, missing or under-review one isn't used.
+        found = self._exists(QUICKBOOKS_RECORD, query.model, connection_id=connection_id, **CURRENT_LINK)
         return query.filter(found) if linked else query.filter(~found)
 
     def with_run(self, query, connection_id, operation, states):

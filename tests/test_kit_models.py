@@ -327,6 +327,7 @@ class TestAdoption:
 
         assert row.adopt_qube_connection() == "conn-q-lost"
         assert world.reload(row).qube_id == "conn-q-lost"
+        assert world.reload(row).connection_type == "simulated"
 
     def test_skips_a_standard_one_that_has_connected(self, row, client):
         connected = iso(datetime.datetime.now(datetime.timezone.utc))
@@ -645,12 +646,42 @@ class TestStart:
         row = world.all(world.Run)[-1]
         assert (row.state, row.qube_run_id) == ("failed", None)
 
-    def test_raises_realtime_required_and_marks_the_run_failed_on_a_standard_connection(self, world, invoice, connection, client):
+    def test_keeps_a_start_refused_as_realtime_required_with_its_error_and_sends_it_again_once_upgraded(self, world, invoice, connection, client):
         client.raises["start_run"] = api_error(422, {"code": "realtime_required", "detail": "Upgrade it to realtime."})
 
         with pytest.raises(kit.RealtimeRequired, match="Upgrade it to realtime."):
             CreateInvoice.start(invoice, connection)
-        assert world.all(world.Run)[-1].state == "failed"
+        row = world.all(world.Run)[-1]
+        assert row.state == "realtime_required"
+        assert not row.ended()
+        assert row.error == {"code": "realtime_required", "detail": "Upgrade it to realtime."}
+        assert row.summary_text == "Upgrade it to realtime."
+        assert connection.sync_status(invoice, "create_invoice").status == "failed"
+
+        del client.raises["start_run"]
+        again = CreateInvoice.start(invoice, connection)
+        assert (again.id, again.reused, again.state, again.error) == (row.id, True, "running", None)
+        starts = client.called("start_run")
+        assert starts[0][2]["reference"] == starts[1][2]["reference"]
+
+    def test_refuses_a_standard_connection_before_writing_a_run_or_calling_quickbooks_sync(self, world, invoice, connection, client):
+        connection = world.update(connection, connection_type="standard")
+
+        with pytest.raises(kit.RealtimeRequired, match="is standard"):
+            CreateInvoice.start(invoice, connection)
+        assert world.count(world.Run) == 0
+        assert client.called("start_run") == []
+
+    def test_keeps_quickbooks_syncs_refusal_on_a_run_it_refused(self, world, invoice, connection, client):
+        client.raises["start_run"] = api_error(422, {"workflow": ["isn't one of this app's"]})
+
+        with pytest.raises(kit.APIError):
+            CreateInvoice.start(invoice, connection)
+        row = world.all(world.Run)[-1]
+        assert row.state == "failed"
+        assert row.error["code"] == "refused"
+        assert row.error["message"] == "workflow isn't one of this app's"
+        assert row.error_detail == "QuBe Sync refused the start (422)."
 
     def test_realtime_required_without_a_detail_says_why(self, world, invoice, connection, client):
         client.raises["start_run"] = api_error(422, {"code": "realtime_required"})
@@ -667,7 +698,7 @@ class TestStart:
         row = world.all(world.Run)[-1]
         with pytest.raises(kit.RealtimeRequired, match="Upgrade it."):
             row.retry_start()
-        assert world.reload(row).state == "failed"
+        assert world.reload(row).state == "realtime_required"
 
     def test_marks_the_run_failed_when_its_input_raises(self, world, invoice, connection, client, monkeypatch):
         def broken(operation):
@@ -866,52 +897,76 @@ class TestOperationHelpers:
 
         assert CreateInvoice(invoice, run).quickbooks_ref(customer, kind="customer", name="R") == {"full_name": "R"}
 
-    REFERENCES = {
-        "customer_ref": {
-            "kind": "customer",
-            "outcome": "found",
-            "record": {"type": "customer", "list_id": "80000001-1", "edit_sequence": "17", "full_name": "Riverbend Electric"},
-        },
-        "invoice_line_add.0.item_ref": {
-            "kind": "item",
-            "outcome": "created",
-            "record": {"type": "item_service", "list_id": "80000002-1", "full_name": "Widget"},
-        },
-        "invoice_line_add.1.item_ref": {"kind": "item", "outcome": "not_found", "record": None},
-        "class_ref": {"kind": "class", "outcome": "found", "record": {"list_id": "80000003-1"}},
+    REFS = {
+        "customer_ref": {"list_id": "80000001-1", "type": "customer"},
+        "invoice_line_add.0.item_ref": {"list_id": "80000002-1", "type": "item_service"},
+        "class_ref": {"list_id": "80000003-1", "type": "class"},
     }
 
     def event_with(self, name, run, output):
         return webhooks.parse(run_body(name, run, {"output": output}))
 
-    def test_link_references_links_each_to_the_record_fn_returns(self, world, account, run, invoice, customer, connection):
+    def records_event(self, run, records):
+        return webhooks.parse(run_body("workflow_run.notification", run, {"name": "records", "data": {"records": records}}))
+
+    def test_link_references_links_each_of_an_endings_refs_to_the_record_fn_returns_by_its_type(self, world, account, run, invoice, customer, connection):
         widget = world.customer(account, name="Widget (an item, here)")
         operation = CreateInvoice(invoice, run)
         seen = []
         records = {"customer_ref": customer, "invoice_line_add.0.item_ref": widget, "class_ref": invoice}
 
         def pick(path, entry):
-            seen.append((path, entry["outcome"]))
+            seen.append((path, entry["type"]))
             return records.get(path)
 
-        linked = operation.link_references(self.event_with("workflow_run.completed", run, {"references": self.REFERENCES}), pick)
+        linked = operation.link_references(self.event_with("workflow_run.completed", run, {"refs": self.REFS}), pick)
 
-        assert seen == [("customer_ref", "found"), ("invoice_line_add.0.item_ref", "created"), ("class_ref", "found")]
+        assert seen == [("customer_ref", "customer"), ("invoice_line_add.0.item_ref", "item_service"), ("class_ref", "class")]
         assert len(linked) == 3
-        found = connection.quickbooks_record("80000001-1", kind="customer")
-        assert (found.record, found.edit_sequence, found.name) == (customer, "17", "Riverbend Electric")
+        assert connection.quickbooks_record("80000001-1", kind="customer").record == customer
         item = connection.quickbooks_record("80000002-1", kind="item")
         assert (item.kind, item.record) == ("item_service", widget)
         klass = connection.quickbooks_record("80000003-1", kind="class")
         assert (klass.kind, klass.record) == ("class", invoice)
 
+    def test_link_references_links_a_records_notifications_records_at_each_path_with_name_and_edit_sequence(self, world, account, run, invoice, customer, connection):
+        widget = world.customer(account, name="Widget (an item, here)")
+        operation = CreateInvoice(invoice, run)
+        records = [
+            {"action": "picked", "kind": "customer", "paths": ["customer_ref"], "sent": {"full_name": "Riverbend Electrc"},
+             "record": {"list_id": "80000001-1", "full_name": "Riverbend Electric", "type": "customer", "edit_sequence": "17", "is_active": True}},
+            {"action": "created", "kind": "item", "paths": ["invoice_line_add.0.item_ref", "invoice_line_add.2.item_ref"],
+             "sent": {"full_name": "Widget"}, "record": {"list_id": "80000002-1", "full_name": "Widget", "type": "item_service"}},
+        ]
+        seen = []
+
+        def pick(path, entry):
+            seen.append((path, entry["action"]))
+            return customer if path == "customer_ref" else widget
+
+        linked = operation.link_references(self.records_event(run, records), pick)
+
+        assert seen == [("customer_ref", "picked"), ("invoice_line_add.0.item_ref", "created"), ("invoice_line_add.2.item_ref", "created")]
+        assert len(linked) == 3
+        found = connection.quickbooks_record("80000001-1", kind="customer")
+        assert (found.record, found.edit_sequence, found.name) == (customer, "17", "Riverbend Electric")
+
+        # The ending's refs, after: the name and edit sequence the notification stored stay.
+        operation.link_references(self.event_with("workflow_run.completed", run, {"refs": {"customer_ref": self.REFS["customer_ref"]}}), lambda p, e: customer)
+        found = connection.quickbooks_record("80000001-1", kind="customer")
+        assert (found.edit_sequence, found.name) == ("17", "Riverbend Electric")
+
     def test_link_references_skips_none_and_works_on_a_cancelled_ending(self, run, invoice, customer):
         operation = CreateInvoice(invoice, run)
-        cancelled = self.event_with("workflow_run.cancelled", run, {"references": {"customer_ref": self.REFERENCES["customer_ref"]}, "record": None})
+        cancelled = self.event_with("workflow_run.cancelled", run, {"refs": {"customer_ref": self.REFS["customer_ref"]}})
 
         assert len(operation.link_references(cancelled, lambda path, entry: customer)) == 1
         assert operation.link_references(cancelled, lambda path, entry: None) == []
         assert operation.link_references(self.event_with("workflow_run.completed", run, None), lambda p, e: customer) == []
+        assert operation.link_references(self.records_event(run, []), lambda p, e: customer) == []
+        # 0.4.0's output.references: QuBe Sync doesn't send it any more.
+        old = {"references": {"customer_ref": {"kind": "customer", "record": {"list_id": "80000001-1"}}}}
+        assert operation.link_references(self.event_with("workflow_run.completed", run, old), lambda p, e: customer) == []
 
     def test_without_nils_at_every_depth(self, run, invoice):
         value = {"a": 1, "b": None, "c": {"d": None, "e": [1, None, {"f": None, "g": False}]}}
@@ -1042,6 +1097,43 @@ class TestConnectionEvents:
             ("stalled", id, account.id, "not_checking_in"),
             ("resumed", id, account.id, None),
         ]
+
+    def test_keeps_the_connections_type_as_its_events_say(self, world, connection):
+        assert connection.connection_type == "realtime"  # a row from before 0.5.0
+        connection = deliver(world, "connection", connection, vector_body("connection.connected"))
+        assert (connection.connection_type, connection.standard()) == ("standard", True)
+
+        changed = {"connection": {"id": connection.qube_id, "type": "realtime"}, "revision": 2}
+        connection = deliver(world, "connection", connection, vector_body("connection.stalled", changed))
+        assert connection.connection_type == "realtime"
+        changed = {"connection": {"id": connection.qube_id, "type": "made_up"}, "revision": 3}
+        assert deliver(world, "connection", connection, vector_body("connection.resumed", changed)).connection_type == "realtime"
+
+    def test_a_company_file_change_sets_it_back_to_pending_and_marks_its_links_stale(self, world, account, connection, customer):
+        connection = deliver(world, "connection", connection, vector_body("connection.stalled"))
+        connection.link(customer, kind="customer", qb_id="80000001-1", name="Riverbend Electric")
+        connection = deliver(world, "connection", connection, vector_body("connection.company_file_changed"))
+
+        assert (connection.status, connection.stall_reason, connection.revision) == ("pending", None, 5)
+        assert connection.company_file_revision == 5
+        assert connection.qb_id_for(customer, kind="customer") is None
+        assert connection.checking_link(customer)
+        assert ConnectionEvents.calls[-1] == ("company_file_changed", connection.id, "pending")
+
+    def test_set_up_simulated_and_switchable(self, world, connection):
+        assert not connection.set_up() and not connection.company_file_switchable()
+        connection = world.update(connection, status="stalled")
+        assert connection.set_up() and connection.company_file_switchable()
+        connection = world.update(connection, connection_type="simulated")
+        assert connection.simulated() and not connection.company_file_switchable()
+
+    def test_refresh_type_reads_it_from_quickbooks_sync(self, world, connection):
+        connection = world.update(connection, connection_type="standard")
+        client = kit.settings().client
+        client.get_connection = lambda id: {"id": id, "type": "realtime"}
+
+        assert connection.refresh_type() == "realtime"
+        assert world.reload(connection).connection_type == "realtime"
 
     def test_skips_an_event_for_another_connection(self, world, connection, caplog):
         connection = deliver(world, "connection", connection, vector_body("connection.connected", {"connection": {"id": "someone-elses"}}))

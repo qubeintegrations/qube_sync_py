@@ -18,6 +18,16 @@ def connections_page(request):
     return HttpResponse(ERRORS.render({}, request))
 
 
+MANAGE = engines["django"].from_string("{% load qubesync %}<main>{% qube_manage_connection connection %}</main>")
+
+
+def connection_page(request, id):
+    """Stands in for a connection's page, with its "Set up again" and "Use a different company file"."""
+    from qubesync.django.models import Connection
+
+    return HttpResponse(MANAGE.render({"connection": Connection.objects.get(pk=id)}, request))
+
+
 def invoice_page(request, id):
     """Stands in for an app's invoice page, with the run status and the question on it."""
     return HttpResponse(PAGE.render({"invoice": Invoice.objects.get(pk=id)}, request))
@@ -27,5 +37,6 @@ urlpatterns = [
     path("login", lambda request: HttpResponse("sign in")),
     path("invoices/<int:id>", invoice_page),
     path("connections", connections_page),
+    path("connections/<int:id>", connection_page),
     path("", include("qubesync.django.urls")),
 ]

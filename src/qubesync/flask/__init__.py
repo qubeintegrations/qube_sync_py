@@ -23,6 +23,7 @@ The routes, relative to url_prefix:
 
     POST /quickbooks/connections                   qubesync_connections.connections
     POST /quickbooks/connections/<id>/onboarding   qubesync_connections.connection_onboarding
+    POST /quickbooks/connections/<id>/company_file qubesync_connections.connection_company_file
     DELETE /quickbooks/connections/<id>            qubesync_connections.connection (disconnect)
     POST /quickbooks/connections/<id>/disconnect   qubesync_connections.connection_disconnect (a form's)
     POST /webhooks/qube/runs/<id>                  qubesync_webhooks.run_webhook (no sign-in, no CSRF)
@@ -87,6 +88,7 @@ __all__ = [
     "question_html",
     "run_status_html",
     "error_html",
+    "manage_connection_html",
     "assets_html",
     "take_error",
     "TEMPLATES",
@@ -231,6 +233,11 @@ def blueprints(sign_in=None, url_prefix=None):
     def onboarding(id):
         return _response(kit.onboarding(request, id))
 
+    @connections.route("/quickbooks/connections/<id>/company_file", methods=["POST"], endpoint="connection_company_file")
+    @guard
+    def company_file(id):
+        return _response(kit.company_file(request, id))
+
     @connections.route("/quickbooks/connections/<id>", methods=["DELETE"], endpoint="connection")
     @guard
     def disconnect(id):
@@ -345,7 +352,7 @@ def assets_html(stylesheet=False, csp_nonce=None):
 def init_app(app, sign_in=None, url_prefix=None):
     # type: (Any, Optional[Callable[[Any], Any]], Optional[str]) -> Blueprints
     """Registers the three blueprints on app, and qube_question, qube_run_status,
-    qube_sync_status, qube_error and qube_assets as Jinja globals (with qube_classes and
+    qube_sync_status, qube_error, qube_manage_connection and qube_assets as Jinja globals (with qube_classes and
     qube_t, which the pieces call), and returns the blueprints."""
     bps = blueprints(sign_in=sign_in, url_prefix=url_prefix)
     for bp in bps:
@@ -355,6 +362,7 @@ def init_app(app, sign_in=None, url_prefix=None):
         qube_run_status=run_status_html,
         qube_sync_status=sync_status,
         qube_error=error_html,
+        qube_manage_connection=manage_connection_html,
         qube_assets=assets_html,
         **_helpers()
     )
@@ -399,6 +407,18 @@ def run_status_html(record, operation, connection=None, **context):
     """qubesync/run_status.html rendered for record."""
     values = dict(_helpers(), **run_status_context(record, operation, connection))
     return Markup(render_template("qubesync/run_status.html", **dict(values, **context)))
+
+
+def manage_connection_html(connection, **context):
+    # type: (Any, **Any) -> Markup
+    """qubesync/manage_connection.html: a set-up connection's "Set up QuickBooks again" and,
+    unless it's simulated, "Use a different company file"."""
+    manage = kit.ManageConnectionView(
+        connection,
+        lambda c: url_for("qubesync_connections.connection_onboarding", id=c.id),
+        lambda c: url_for("qubesync_connections.connection_company_file", id=c.id),
+    )
+    return Markup(render_template("qubesync/manage_connection.html", **dict(_helpers(), manage=manage, **context)))
 
 
 def error_html(**context):

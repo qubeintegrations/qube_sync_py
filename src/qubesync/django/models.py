@@ -9,7 +9,7 @@ keys inside MySQL's 3072-byte limit under utf8mb4.
 """
 from django.db import models
 
-from ..kit._models import STATUSES, ConnectionMixin, QueuedRequestMixin, QuickbooksRecordMixin, RunMixin, family_for
+from ..kit._models import STATUSES, TYPES, ConnectionMixin, QueuedRequestMixin, QuickbooksRecordMixin, RunMixin, family_for
 from .fields import JSONTextField
 from .store import STORE
 
@@ -29,6 +29,11 @@ class Connection(ConnectionMixin, models.Model):
     status = models.CharField(max_length=255, default="pending", choices=[(s, s) for s in STATUSES])
     stall_reason = models.CharField(max_length=255, null=True, blank=True)
     revision = models.IntegerField(null=True, blank=True)
+    # "realtime", "standard" or "simulated": as onboarding made it, then as its events say.
+    connection_type = models.CharField(max_length=20, default="realtime", choices=[(t, t) for t in TYPES])
+    # When it last switched company file, and that event's revision (connection.company_file_changed).
+    company_file_changed_at = models.DateTimeField(null=True, blank=True)
+    company_file_revision = models.IntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -66,6 +71,7 @@ class Run(RunMixin, models.Model):
     links = JSONTextField(null=True, blank=True)
     run_url = models.CharField(max_length=255, null=True, blank=True)
     cancel_url = models.CharField(max_length=255, null=True, blank=True)
+    headline = models.TextField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -120,6 +126,12 @@ class QuickbooksRecord(QuickbooksRecordMixin, models.Model):
     name = models.CharField(max_length=255, null=True, blank=True)
     record_type = models.CharField(max_length=100, null=True, blank=True)
     record_id = models.CharField(max_length=255, null=True, blank=True)
+    # The old company file's until checked (stale_since); not on the new one (missing_since);
+    # on it under another name (review_since, review_name). None of them is used.
+    stale_since = models.DateTimeField(null=True, blank=True)
+    missing_since = models.DateTimeField(null=True, blank=True)
+    review_since = models.DateTimeField(null=True, blank=True)
+    review_name = models.CharField(max_length=255, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

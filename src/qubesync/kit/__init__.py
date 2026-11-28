@@ -16,7 +16,8 @@ Your app's code lives in quickbooks_desktop/:
     quickbooks_desktop/create_invoice.py      an Operation subclass per way it starts a workflow
     quickbooks_desktop/find_customer.py       a Request subclass per plain request it queues
     quickbooks_desktop/connection_events.py   a ConnectionEvents subclass, for a connection's
-                                              connected, setup_cancelled, stalled and resumed
+                                              connected, setup_cancelled, stalled, resumed and
+                                              company_file_changed
 
 The routes come from your framework's adapter: qubesync.django, qubesync.flask or
 qubesync.fastapi (pip install "qubesync[django]", say). Nothing here imports a framework.
@@ -27,6 +28,8 @@ from ._connection_events import ConnectionEvents
 from ._defaults import CacheDedupe, DatabaseDedupe, InProcessQueue, client, log_retry
 from ._errors import (
     CONFIG_FILE,
+    LinkBeingChecked,
+    LinkNeedsReview,
     MissingReference,
     NotConfigured,
     NotConnected,
@@ -35,6 +38,7 @@ from ._errors import (
     UnknownOperation,
 )
 from ._job import perform, retry_delay, run
+from ._link_check import LinkCheck
 from ._models import family_for, prune_runs
 from ._operation import NETWORK_ERRORS, Operation, without_nils
 from ._request import Request
@@ -47,6 +51,7 @@ from ._views import (
     ChoiceView,
     DetailView,
     FieldView,
+    ManageConnectionView,
     OptionView,
     QuestionView,
     RowsView,
@@ -57,6 +62,7 @@ from ._views import (
 from ._sync_status import SyncStatus
 from ._web import (
     CHANGED,
+    MOVED_ON,
     DISCONNECT_NO_ANSWER,
     ERROR_KEY,
     MAX_WEBHOOK_BODY,
@@ -84,6 +90,7 @@ from ._web import (
     disconnect,
     number,
     onboarding,
+    company_file,
     owner_answers,
     question_context,
     receive,
@@ -106,6 +113,8 @@ __all__ = [
     # errors
     "NotConfigured",
     "NotReady",
+    "LinkBeingChecked",
+    "LinkNeedsReview",
     "MissingReference",
     "NotConnected",
     "RealtimeRequired",
@@ -113,6 +122,7 @@ __all__ = [
     # the bases
     "Operation",
     "Request",
+    "LinkCheck",
     "ConnectionEvents",
     "SyncStatus",
     "family_for",
@@ -135,6 +145,7 @@ __all__ = [
     "receive",
     "connect",
     "onboarding",
+    "company_file",
     "disconnect",
     "answer",
     "search",
@@ -145,6 +156,7 @@ __all__ = [
     "question_context",
     "run_status_context",
     "CHANGED",
+    "MOVED_ON",
     "NOT_STARTING",
     "NOT_QUIET",
     "REDELIVERY_REFUSED",
@@ -178,6 +190,7 @@ __all__ = [
     "DetailView",
     "OptionView",
     "RunStatusView",
+    "ManageConnectionView",
     "STALL_REASONS",
     "ASSETS",
     "STATIC_DIR",
