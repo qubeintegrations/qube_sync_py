@@ -28,6 +28,8 @@ the qubesync namespace:
 
     POST quickbooks/connections                   connections            behind login_required and CSRF
     POST quickbooks/connections/<id>/onboarding   connection_onboarding  behind login_required and CSRF
+    POST quickbooks/connections/<id>/company_file connection_company_file behind login_required and CSRF
+    POST quickbooks/connections/<id>/links/<link_id>/confirm|reject  connection_confirm_link, connection_reject_link
     DELETE quickbooks/connections/<id>            connection             behind login_required and CSRF
     POST quickbooks/connections/<id>/disconnect   connection_disconnect  the same, for a form
     POST webhooks/qube/runs/<id>                  run_webhook            no sign-in, no CSRF (signed)
@@ -60,7 +62,7 @@ except ImportError as error:  # pragma: no cover
 
 from typing import Any, Dict
 
-from ..kit import ERROR_KEY, ConnectionEvents, Operation
+from ..kit import ERROR_KEY, REFUSAL_KEY, ConnectionEvents, Operation
 from ..kit import question_context as _question_context
 from ..kit import run_status_context as _run_status_context
 
@@ -70,6 +72,7 @@ __all__ = [
     "question_context",
     "run_status_context",
     "take_error",
+    "take_refusal",
     "redirect_back",
 ]
 
@@ -85,8 +88,14 @@ def question_context(record, operation, request=None):
     """
     from django.urls import reverse
 
-    return _question_context(
-        record, operation, lambda run: reverse("qubesync:question", args=[run.pk]), error=take_error(request)
+    from ..kit import question_context_kept
+
+    return question_context_kept(
+        record,
+        operation,
+        lambda run: reverse("qubesync:question", args=[run.pk]),
+        error=take_error(request),
+        session=getattr(request, "session", None),
     )
 
 
@@ -115,6 +124,17 @@ def take_error(request):
     if session is None:
         return None
     return session.pop(ERROR_KEY, None)
+
+
+def take_refusal(request):
+    # type: (Any) -> Any
+    """A refused answer a route left in request's session (token, choice, message, values),
+    removed. question_context takes it only for the question it was for; this is for your own
+    markup."""
+    session = getattr(request, "session", None)
+    if session is None:
+        return None
+    return session.pop(REFUSAL_KEY, None)
 
 
 def redirect_back(request, error=None):

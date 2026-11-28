@@ -54,14 +54,16 @@ class TestQuestionView:
 
         assert view.message == prompt["message"]
         assert view.token == "Vq3kT9xRb2LmW8sZ"
-        assert [(d.label, d.value) for d in view.details] == [("Customer", "Riverbend")]
+        assert view.details == []
         assert [c.id for c in view.choices] == ["use:1", "use", "none", "cancel"]
         assert view.choices[0].detail == "similar name"
         assert view.choices[0].action_url == "/q/1"
         assert view.choices[-1].secondary
+        # The search is a box under the offered record: not required, its pick a row of its own.
         field = view.choices[1].fields[0]
-        assert (field.type, field.name, field.input_name, field.dom_id, field.label, field.required) == (
-            "search", "list_id", "data[list_id]", "qube-Vq3kT9xRb2LmW8sZ-1-list_id", "The one to use", True,
+        assert (field.type, field.name, field.input_name, field.dom_id, field.label, field.required, field.placeholder) == (
+            "search", "list_id", "data[list_id]", "qube-Vq3kT9xRb2LmW8sZ-1-list_id", "Not listed? Search QuickBooks",
+            False, "Search QuickBooks…",
         )
         assert (field.search_url, field.search_field, field.kind, field.template) == (
             "/q/1/search", "list_id", "customer", "qubesync/question/fields/search.html",
@@ -78,21 +80,94 @@ class TestQuestionView:
         assert [f.input_name for f in fields] == ["data[quantity]", "data[allow_negative]"]
 
 
+def without_roles(key):
+    prompt = sample(key)
+    return question(dict(prompt, choices=[{k: v for k, v in c.items() if k != "role"} for c in prompt["choices"]]))
+
+
 class TestChoiceKinds:
-    def test_a_choose_lists_items_are_picks_a_choice_with_fields_a_form_and_the_rest_exits(self):
+    """qube_rails' spec/qube_rails/choice_kinds_spec.rb."""
+
+    def test_weighs_offered_records_and_a_decline_beside_them_the_same_the_search_a_box_under_them_cancel_last(self):
         view = question(sample("near_match"))
 
-        assert arranged(view) == [("use:1", "pick", None), ("use", "form", "primary"), ("none", "exit", "secondary"), ("cancel", "exit", "ghost")]
-        assert [[c.id for c in group] for group in (view.picks, view.forms, view.exits)] == [["use:1"], ["use"], ["none", "cancel"]]
+        assert view.roles and view.matches
+        assert arranged(view) == [("use:1", "pick", "secondary"), ("use", "form", "secondary"), ("none", "pick", "secondary"), ("cancel", "exit", "ghost")]
+        assert [(c.id, c.role, c.slot) for c in view.picks] == [("use:1", "pick", False), ("use", "search", True), ("none", "decline", False)]
+        assert [[c.id for c in group] for group in (view.searches, view.forms, view.alongside, view.disclosed, view.exits)] == [
+            ["use"], [], [], [], ["cancel"]
+        ]
+        assert view.offered_count == 1
+        assert view.joined_form is None
         assert not view.plain
 
-    def test_fills_no_button_for_a_pick_from_a_list(self):
+    def test_gives_the_search_box_under_offered_records_a_slot_for_its_pick_posting_the_searchs_choice(self):
+        slot = question(sample("near_match")).picks[1]
+
+        assert [slot.id, slot.kind, slot.style, slot.label, slot.data] == ["use", "pick", "secondary", "", {"data[list_id]": ""}]
+        assert slot.action_url == "/q/1"
+        field = question(sample("near_match")).searches[0].fields[0]
+        assert [field.inline, field.required, field.placeholder] == [True, False, "Search QuickBooks…"]
+
+    def test_puts_a_decline_with_no_row_of_its_own_just_under_the_offered_records_with_their_weight(self):
         assert arranged(question(sample("choose"))) == [
-            ("use:1", "pick", None), ("use:2", "pick", None), ("none", "exit", "secondary"), ("cancel", "exit", "ghost"),
+            ("use:1", "pick", "secondary"), ("use:2", "pick", "secondary"), ("none", "exit", "secondary"), ("cancel", "exit", "ghost"),
+        ]
+        assert [c.id for c in question(sample("choose")).alongside] == ["none"]
+        assert [c.id for c in question(sample("choose")).exits] == ["cancel"]
+        assert [c.id for c in question(sample("ask_about_add")).alongside] == ["add_again"]
+        assert arranged(question(sample("ask_about_add"))) == [
+            ("use_existing:1", "pick", "secondary"), ("add_again", "exit", "secondary"), ("cancel", "exit", "ghost"),
         ]
 
-    def test_shows_the_records_there_are_as_picks_then_the_search_with_the_one_filled_submit(self):
-        assert arranged(question(sample("record_search"))) == [
+    def test_keeps_the_first_offered_record_the_main_action_without_a_decline_the_search_a_box_under_them(self):
+        view = question(sample("record_search"))
+
+        assert arranged(view) == [
+            ("use:1", "pick", "primary"), ("use:2", "pick", "secondary"), ("use:3", "pick", "secondary"),
+            ("use", "form", "secondary"), ("cancel", "exit", "ghost"),
+        ]
+        assert [c.id for c in view.picks] == ["use:1", "use:2", "use:3", "use"]
+        assert [c.id for c in view.searches] == ["use"]
+        assert view.offered_count == 3
+
+    def test_shows_the_search_as_a_section_when_nothing_is_offered_its_submit_waiting_for_a_pick(self):
+        prompt = sample("near_match")
+        view = question(dict(prompt, choices=[c for c in prompt["choices"] if c.get("role") != "pick"]))
+        assert view.searches == []
+        assert [c.id for c in view.forms] == ["use"]
+        assert view.forms[0].style == "primary"
+        assert view.forms[0].waits_for_pick
+        assert view.forms[0].fields[0].required is True
+        assert view.joined_form.id == "use"
+        assert [c.id for c in view.exits] == ["none", "cancel"]
+
+    def test_puts_cancel_last_among_the_exits_whatever_its_place_in_the_prompt(self):
+        prompt = {"token": "t", "message": "?", "choices": [
+            {"id": "stop", "label": "Stop", "fields": [], "role": "cancel"},
+            {"id": "none", "label": "It's not there", "fields": [], "role": "decline"},
+        ]}
+        assert [c.id for c in question(prompt).exits] == ["none", "stop"]
+
+    def test_looks_its_own_words_up_in_one_place_the_rows_fields_step_line_too(self):
+        view = question(sample("rows"))
+        assert view.ui_text("disclose_choice", label="add it under another name") == "or add it under another name…"
+        assert view.ui_text("search_quickbooks") == "Search QuickBooks…"
+        assert view.choices[0].fields[0].rows.ui_text("step", position=1, count=3) == "1 of 3"
+
+    def test_takes_a_role_it_doesnt_know_as_answer(self):
+        prompt = {"token": "t", "message": "?", "choices": [{"id": "later", "label": "Ask me later", "fields": [], "role": "snooze"}]}
+        assert [c.role for c in question(prompt).choices] == ["answer"]
+
+    def test_without_roles_guesses_from_each_choices_shape(self):
+        assert not without_roles("near_match").roles
+        assert arranged(without_roles("near_match")) == [
+            ("use:1", "pick", None), ("use", "form", "primary"), ("none", "exit", "secondary"), ("cancel", "exit", "ghost"),
+        ]
+        assert arranged(without_roles("choose")) == [
+            ("use:1", "pick", None), ("use:2", "pick", None), ("none", "exit", "secondary"), ("cancel", "exit", "ghost"),
+        ]
+        assert arranged(without_roles("record_search")) == [
             ("use:1", "pick", None), ("use:2", "pick", None), ("use:3", "pick", None), ("use", "form", "primary"), ("cancel", "exit", "ghost"),
         ]
 
@@ -107,8 +182,35 @@ class TestChoiceKinds:
         ]}
         assert arranged(question(prompt)) == [("narrow", "form", "primary"), ("rename", "form", "secondary"), ("cancel", "exit", "ghost")]
 
-    def test_a_plain_choice_before_the_first_form_is_a_pick_when_there_are_none(self):
-        assert arranged(question(sample("name_clash"))) == [("use_existing", "pick", None), ("rename", "form", "primary"), ("cancel", "exit", "ghost")]
+    def test_leads_a_name_clash_with_the_existing_record_the_rename_behind_a_disclosure(self):
+        view = question(sample("name_clash"))
+
+        assert arranged(view) == [("use_existing", "pick", "primary"), ("rename", "form", "primary"), ("cancel", "exit", "ghost")]
+        assert [[c.id for c in group] for group in (view.picks, view.forms, view.disclosed, view.exits)] == [
+            ["use_existing"], [], ["rename"], ["cancel"]
+        ]
+        assert view.mid_sentence(view.disclosed[0].label) == "add it under another name"
+        assert view.joined_form is None
+
+    def test_never_puts_a_search_behind_the_disclosure_only_the_forms_that_answer(self):
+        prompt = {"token": "t", "message": "?", "choices": [
+            {"id": "use_existing", "label": "Use the existing record", "role": "answer", "title": "RIVERBEND", "fields": []},
+            {"id": "use", "label": "Use this one", "role": "search",
+             "fields": [{"name": "list_id", "type": "record", "kind": "customer", "required": True}]},
+            {"id": "rename", "label": "Add it under another name", "role": "answer",
+             "fields": [{"name": "name", "type": "string", "required": True}]},
+            {"id": "cancel", "label": "Cancel", "role": "cancel", "fields": []},
+        ]}
+        assert [c.id for c in question(prompt).disclosed] == ["rename"]
+
+    def test_reads_a_choice_about_one_record_its_title_action_lines_and_facts(self):
+        record = question(sample("name_clash")).picks[0]
+
+        assert [record.title, record.action, record.lines] == ["RIVERBEND ELECTRIC", "Use existing", ["ap@riverbend.example · 512-555-0142 · Austin"]]
+        assert [(f.label, f.value) for f in record.facts] == [("Company", "Riverbend Electric LLC"), ("Balance", "1,250.00"), ("Added", "Mar 2, 2024")]
+        assert record.row
+        assert record.detail_parts(record.lines[0]) == ["ap@riverbend.example ·", "512-555-0142 ·", "Austin"]
+        assert not question(sample("choose")).picks[0].row
 
     def test_keeps_a_question_of_plain_choices_in_one_row_the_first_primary(self):
         prompt = {"token": "t", "message": "?", "choices": [
@@ -121,15 +223,29 @@ class TestChoiceKinds:
         assert view.plain
         assert arranged(view) == [("approve", "exit", "primary"), ("skip", "exit", "secondary"), ("cancel", "exit", "ghost")]
 
-    def test_has_at_most_one_primary_on_every_storyboard_question(self):
+    def test_has_at_most_one_primary_on_every_storyboard_question_a_disclosed_forms_aside(self):
         for key in storyboard.QUESTIONS:
-            assert sum(1 for c in question(sample(key)).choices if c.style == "primary") <= 1, key
+            view = question(sample(key))
+            assert sum(1 for c in view.choices if c not in view.disclosed and c.style == "primary") <= 1, key
 
 
 class TestRowsView:
+    # The storyboard's action column starts at create (its default); these read the prompt
+    # without it, where nothing is chosen until the person chooses.
     @pytest.fixture
     def rows(self):
-        return question(sample("rows")).choices[0].fields[0].rows
+        prompt = json.loads(json.dumps(sample("rows")))
+        for choice in prompt["choices"]:
+            for field in choice.get("fields") or []:
+                for column in field.get("columns") or []:
+                    column.pop("default", None)
+        return question(prompt).choices[0].fields[0].rows
+
+    def test_starts_a_column_at_its_default_checked_and_the_cells_it_brings_shown_and_required(self):
+        vinyl = question(sample("rows")).choices[0].fields[0].rows.rows[1]
+        assert vinyl.cells[0].field.value == "create"
+        income = next(c for c in vinyl.cells if c.column == "income_account")
+        assert [income.hidden, income.field.required, income.field.disabled] == [False, True, False]
 
     def test_has_the_columns_a_row_per_record_and_a_cell_per_column_it_asks_or_has(self, rows):
         assert [c.name for c in rows.columns] == ["action", "list_id", "item_type", "entity_type", "income_account", "asset_account", "cogs_account"]
@@ -273,6 +389,10 @@ def test_the_messages_setting_rewords_a_key_dotted_or_nested():
 
     assert kit.t("status.running") == "Syncing with your accounts"
     assert kit.t("question.or") == "ou"
+    assert kit.t("question.use_for_all", count=3) == "Use for the other 3 records too"
+    assert kit.t("question.use_for_all", count=1) == "Use for the other record too"
+    # A plural key set as a plain string still works.
+    kit.configure(messages={"question.use_for_all": "Use for all %{count}"})
     assert kit.t("question.use_for_all", count=3) == "Use for all 3"
 
 
@@ -319,11 +439,16 @@ class TestStyling:
         doc = parse(page(http, invoice, account))
 
         assert doc.find("section", class_="card") is not None
-        assert len(doc.find_all("button", class_="btn-primary")) == 1  # the form's submit; a pick is never a button piece
-        assert doc.find("form", data_qube_choice="use").find("button")["class"] == "qube-choice-button btn btn-primary"
-        assert doc.find("form", data_qube_choice="use:1").find("button")["class"] == "qube-pick"
+        # The offered record and the decline beside it weigh the same: no primary button. A pick's
+        # row is never a button piece; the search box under them has no submit.
+        assert doc.find_all(class_="btn-primary") == []
+        offered = doc.find("form", data_qube_choice="use:1")
+        assert offered.find(class_="qube-pick-action")["class"] == "qube-pick-action qube-choice-button btn btn-link"
+        assert offered.find("div", class_="qube-pick")["class"] == "qube-pick"
+        assert doc.find("form", class_="qube-search-inline", data_qube_choice="use").find("button") is None
         assert doc.find("form", data_qube_choice="none").find("button")["class"] == "qube-choice-button btn btn-link"
-        assert doc.find("form", data_qube_choice="cancel").find("button")["class"] == "qube-choice-button btn btn-link"
+        # Cancel is a ghost: with no button_ghost piece it takes no host class (the kit's look).
+        assert doc.find("form", data_qube_choice="cancel").find("button")["class"] == "qube-choice-button"
         assert "form-control" in doc.find("input", class_="qube-search-input").classes
         assert doc.find("label", class_="form-label") is not None
         assert doc.find(data_qube_search=True)["data-qube-result-class"] == "qube-search-result list-group-item"
@@ -337,22 +462,26 @@ class TestStyling:
 
         picks = doc.find(class_="list")
         assert "qube-picks" in picks.classes
-        pick = picks.find("form", data_qube_choice="use:1").find("button", class_="list-item")
-        assert pick.find(class_="muted") is not None
-        assert "or" in doc.find(class_="qube-choice-divider").classes
+        pick = picks.find("form", data_qube_choice="use:1").find("div", class_="list-item")
+        assert "qube-pick" in pick.classes and pick.find(class_="muted") is not None
+        assert doc.find(class_="qube-choice-divider") is None  # the search is a box under the picks
+        alongside = doc.find(class_="qube-choice-alongside")
+        assert alongside.find("form", data_qube_choice="none").find("button")["class"] == "qube-choice-button btn-2"
         footer = doc.find(class_="actions")
-        assert footer.find("form", data_qube_choice="none").find("button")["class"] == "qube-choice-button btn-2"
         assert footer.find("form", data_qube_choice="cancel").find("button")["class"] == "qube-choice-button btn-link"
 
     def test_posts_the_same_names_as_before(self, http, world, account):
         invoice, run = asking(world, account)
         doc = parse(page(http, invoice, account))
-        form = doc.find("form", data_qube_choice="use")
+        # The second form: the search box's slot under the offered record, posting its pick.
+        form = doc.find_all("form", class_="qube-choice")[1]
 
         names = [i["name"] for i in form.find_all("input") if i.get("name") and "csrf" not in i["name"]]
         assert names == ["choice", "data[list_id]"]
         assert form["action"] == "/qube/questions/runs/%s" % run.id
-        assert form["data-qube-choice-kind"] == "form"
+        assert (form["data-qube-choice"], form["data-qube-choice-kind"]) == ("use", "pick")
+        search = doc.find("form", class_="qube-search-inline")
+        assert [i["name"] for i in search.find_all("input") if i.get("name") and "csrf" not in i["name"]] == ["choice", "data[list_id]"]
 
     def test_leaves_no_inline_script(self, http, world, account):
         invoice, _ = asking(world, account, sample("rows"))
@@ -499,12 +628,21 @@ class TestStoryboard:
         assert "active in QuickBooks" in self.panel(doc, "failed").find(class_="qube-run-error-detail").words()
         assert self.panel(doc, "failed").find(class_="qube-run-reason").words().endswith("is inactive.")
         assert self.panel(doc, "error").find(class_="qube-error") is not None
-        assert "couldn't be used" in self.panel(doc, "refusal").find(class_="qube-question").find(class_="qube-error").words()
+        refusal = self.panel(doc, "refusal")
+        assert "couldn't be used" in refusal.find(class_="qube-question").find(class_="qube-error").words()
+        typed = refusal.find("input", name="data[name]")
+        assert typed["value"] == "Riverbend Electric"  # what was typed
+        assert typed["aria-describedby"] == refusal.find(class_="qube-error")["id"]
         assert len(self.panel(doc, "rows").find_all(data_qube_row=True, data_qube_values=True)) == 3
         missing = self.panel(doc, "missing_record")
         assert len(missing.find_all(data_qube_row=True, data_qube_values=True)) == 1
         assert "Create it" in missing.words() and "Use an existing one" in missing.words()
-        assert 'None of these: add "Riverbend" as new' in self.panel(doc, "near_match").words()
+        # The action column's default starts chosen, so Create's own fields show; a blank label, no heading.
+        assert missing.find("input", class_="qube-segment-input", value="create", checked=True) is not None
+        assert missing.find("input", class_="qube-segment-input", value="use", checked=True) is None
+        assert missing.find(class_="qube-rows-label") is None
+        near = self.panel(doc, "near_match").words()
+        assert "Riverbend" in near and "new customer in QuickBooks" in near and "Add as new" in near
         assert self.panel(doc, "near_match").find(data_qube_search=True)["data-qube-search"] == "/qube/storyboard/near_match/search"
         files = self.panel(doc, "failed").find(class_="qube-storyboard-files").words()
         assert "templates/qubesync/run_status/status.html" in files and "templates/qubesync/run_status/detail.html" in files
@@ -522,11 +660,36 @@ class TestStoryboard:
         def kinds(key):
             return [(f["data-qube-choice"], f["data-qube-choice-kind"]) for f in self.panel(doc, key).find_all("form", data_qube_choice=True)]
 
-        assert kinds("near_match") == [("use:1", "pick"), ("use", "form"), ("none", "exit"), ("cancel", "exit")]
-        assert self.panel(doc, "near_match").find(class_="qube-choice-footer").find("form", data_qube_choice="none") is not None
-        assert self.panel(doc, "choose").find_all(data_qube_button="primary") == []
+        # Offered records, the row a search's pick fills, the decline as a row, the search box under
+        # them, cancel in the footer; none of them the main action.
+        assert kinds("near_match") == [("use:1", "pick"), ("use", "pick"), ("none", "pick"), ("use", "form"), ("cancel", "exit")]
+        near = self.panel(doc, "near_match")
+        assert "Riverbend Electric" in near.find(class_="qube-picks", role="list").words()
+        assert near.find("form", class_="qube-search-inline", data_qube_choice_role="search").find(data_qube_search_input=True) is not None
+        assert near.find(class_="qube-choice-divider") is None
+        assert near.find("form", data_qube_choice="use:1").find(class_="qube-pick-action", data_qube_button="secondary") is not None
+        assert near.find("form", data_qube_choice="none").find(class_="qube-pick-action", data_qube_button="secondary").words() == "Add as new"
+        assert [f["data-qube-choice-role"] for f in near.find(class_="qube-choice-footer").find_all("form")] == ["cancel"]
+        assert "Cancel adding the invoice" in near.find("form", data_qube_choice="cancel").find(data_qube_button="ghost").words()
+        clash = self.panel(doc, "name_clash")
+        assert clash.find("form", data_qube_choice="use_existing").find(class_="qube-pick-action", data_qube_button="primary").words() == "Use existing"
+        assert clash.find("details", class_="qube-choice-disclosure").find("form", data_qube_choice="rename") is not None
+        assert "templates/qubesync/question/disclosure.html" in clash.find(class_="qube-storyboard-files").words()
+        assert "templates/qubesync/question/inline_search.html" in near.find(class_="qube-storyboard-files").words()
+        assert self.panel(doc, "choose").find_all(data_qube_button="primary") == []  # the records and the decline weigh the same
+        assert [b.words() for b in self.panel(doc, "record_search").find_all(data_qube_button="primary")] == ["Use this one"]
+
+        def hidden(node):
+            while node is not None:
+                if node.get("hidden") is not None or (node.tag == "details" and node.get("open") is None):
+                    return True
+                node = node.parent
+            return False
+
         for key in storyboard.QUESTIONS:
-            assert len(self.panel(doc, key).find_all(data_qube_button="primary")) <= 1, key
+            # A closed disclosure's submit isn't shown until it opens.
+            shown = [b for b in self.panel(doc, key).find_all(data_qube_button="primary") if not hidden(b)]
+            assert len(shown) <= 1, key
         assert [b for b in doc.find_all("button") if b.get("disabled") is not None and b.ancestor(class_=True)] == []
 
     def test_shows_one_screen(self, on, http, account):
@@ -540,6 +703,21 @@ class TestStoryboard:
         response = http.get("/qube/storyboard/rows/search", {"field": "records.income_account", "q": "sales", "row": "customer_ref"}, account=account)
 
         assert [m["label"] for m in response.json()] == ["Sales", "Sales:Signs"]
+
+    def test_answers_a_rows_fields_search_with_records_of_the_rows_kind_only(self, on, http, account):
+        def search(row):
+            params = {"field": "records.list_id", "q": ""}
+            if row:
+                params["row"] = row
+            kinds = []
+            for match in http.get("/qube/storyboard/rows/search", params, account=account).json():
+                if match["kind"] not in kinds:
+                    kinds.append(match["kind"])
+            return kinds
+
+        assert search("invoice_line_add.0.item_ref") == ["item"]
+        assert search("customer_ref") == ["customer"]
+        assert search(None) == ["customer", "item"]
 
     def test_sends_nothing_for_an_answer_and_says_so(self, on, http, account):
         response = http.post("/qube/storyboard/name_clash/answer", {"choice": "rename", "data[name]": "x"}, account=account)

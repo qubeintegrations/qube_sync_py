@@ -11,6 +11,9 @@ from .. import kit
 __all__ = [
     "connect",
     "onboarding",
+    "company_file",
+    "confirm_link",
+    "reject_link",
     "disconnect",
     "disconnect_form",
     "run_webhook",
@@ -29,7 +32,9 @@ __all__ = [
 
 def response(reply, request=None):
     # type: (kit.Reply, Optional[HttpRequest]) -> HttpResponse
-    if reply.error is not None:
+    if reply.refusal is not None and _keep(request, kit.REFUSAL_KEY, reply.refusal):
+        pass  # its question shows it, with what was typed
+    elif reply.error is not None:
         if not _keep_error(request, reply.error):
             return response(reply.fallback)
     if reply.location is not None:
@@ -46,10 +51,15 @@ def response(reply, request=None):
 def _keep_error(request, message):
     # type: (Optional[HttpRequest], str) -> bool
     # In the session, for the templates to show once.
+    return _keep(request, kit.ERROR_KEY, message)
+
+
+def _keep(request, key, value):
+    # type: (Optional[HttpRequest], str, Any) -> bool
     session = getattr(request, "session", None)
     if session is None:
         return False
-    session[kit.ERROR_KEY] = message
+    session[key] = value
     return True
 
 
@@ -69,6 +79,27 @@ def onboarding(request, id):
     # type: (HttpRequest, str) -> HttpResponse
     """POST quickbooks/connections/<id>/onboarding: qubesync.kit.onboarding."""
     return response(kit.onboarding(request, id))
+
+
+@require_POST
+def company_file(request, id):
+    # type: (HttpRequest, str) -> HttpResponse
+    """POST quickbooks/connections/<id>/company_file: qubesync.kit.company_file."""
+    return response(kit.company_file(request, id))
+
+
+@require_POST
+def confirm_link(request, id, link_id):
+    # type: (HttpRequest, str, str) -> HttpResponse
+    """POST quickbooks/connections/<id>/links/<link_id>/confirm: qubesync.kit.confirm_link."""
+    return response(kit.confirm_link(request, id, link_id, request.headers.get("Referer"), request.get_host()))
+
+
+@require_POST
+def reject_link(request, id, link_id):
+    # type: (HttpRequest, str, str) -> HttpResponse
+    """POST quickbooks/connections/<id>/links/<link_id>/reject: qubesync.kit.reject_link."""
+    return response(kit.reject_link(request, id, link_id, request.headers.get("Referer"), request.get_host()))
 
 
 @require_http_methods(["DELETE"])

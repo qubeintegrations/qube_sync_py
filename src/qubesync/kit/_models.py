@@ -5,17 +5,20 @@ qubesync.django.models and qubesync.kit.sqlalchemy declare the tables and mix th
 Django Connection and a SQLAlchemy one link, adopt and summarise the same way. Each reaches its
 table through its class's _kit_store (qubesync.kit._store).
 """
+import contextlib
+import contextvars
 import datetime
 import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import quote
 
 from ._defaults import client
-from ._errors import UnknownOperation
+from ._errors import LinkBeingChecked, LinkNeedsReview, NotConnected, UnknownOperation
 from ._messages import t
 from ._settings import settings
 from ._store import (
+    CURRENT_LINK,
     CONNECTION,
     NOTIFICATION,
     QUEUED_REQUEST,
@@ -29,6 +32,9 @@ from ._store import (
 
 log = logging.getLogger("qubesync.kit")
 
+# The connections whose links are held now ({connection id: why}), for the old file's handlers.
+_HELD_LINKS = contextvars.ContextVar("qubesync_held_links", default=None)  # type: contextvars.ContextVar[Optional[Dict[str, str]]]
+
 __all__ = [
     "ConnectionMixin",
     "RunMixin",
@@ -40,10 +46,12 @@ __all__ = [
     "dump_json",
     "load_json",
     "STATUSES",
+    "TYPES",
     "NAME_KINDS",
 ]
 
 STATUSES = ("pending", "connected", "setup_cancelled", "stalled")
+TYPES = ("realtime", "standard", "simulated")
 NEVER_CONNECTED = ("pending", "setup_cancelled")
 NAME_KINDS = ("customer", "vendor", "employee", "other_name")
 ENDED_STATES = ("completed", "failed", "cancelled")
@@ -119,15 +127,22 @@ class ConnectionMixin(object):
     qube_id is QuBe Sync's id for it, None until QuBe Sync answers the create. status is
     "pending" until the setup ends, then "connected", "setup_cancelled" or "stalled" (with
     stall_reason), kept up to date by its own webhooks (ConnectionEvents). revision is the
-    last of those applied.
+    last of those applied. A switch to another company file (connection.company_file_changed)
+    sets it back to "pending", marks its QuickBooks links stale and sets company_file_changed_at
+    and company_file_revision (a late one forgets the file without the status).
+    connection_type is "realtime", "standard" or "simulated": as onboarding made it, then as its
+    events (or refresh_type()) say. Workflows don't run on standard.
 
     The QuickBooks ids your app learns are kept against it, by list family (link, qb_id_for,
     find_linked), since a ListID is unique only within one list family of one company file.
+    After a company file change they're stale (unused) until qubesync.kit.LinkCheck checks them.
     """
 
     _kit_store = None  # type: Any
 
     STATUSES = STATUSES
+    # At most this many show in the review links template, oldest first.
+    REVIEW_LINKS_SHOWN = 100
 
     @classmethod
     def owned_by(cls, owner):
@@ -156,6 +171,46 @@ class ConnectionMixin(object):
     def connected(self):
         # type: () -> bool
         return self.status == "connected"
+
+    def set_up(self):
+        # type: () -> bool
+        """Set up, and not being set up again: connected, or stalled since."""
+        return self.status in ("connected", "stalled")
+
+    def simulated(self):
+        # type: () -> bool
+        return self.connection_type == "simulated"
+
+    def standard(self):
+        # type: () -> bool
+        """Workflows don't run on it: Operation.start raises RealtimeRequired."""
+        return self.connection_type == "standard"
+
+    def company_file_switchable(self):
+        # type: () -> bool
+        """Whether to offer "Use a different company file": set up, and not simulated (a
+        simulated connection has no file to switch)."""
+        return self.set_up() and bool(self.qube_id) and not self.simulated()
+
+    def refresh_type(self, api=None, remember=False):
+        # type: (Any, bool) -> str
+        """Reads its type from QuBe Sync again (GET /api/v2/connections/<id>) and saves it: after
+        it's upgraded to realtime in the dashboard, before its next event says so. Returns it.
+        api is the client to ask (default the kit's). remember: on a row no event has typed
+        (revision None), revision 0 says QuBe Sync confirmed its type, so Connect doesn't ask
+        again; any event is newer."""
+        if not self.qube_id:
+            raise NotConnected("QuBe Sync: connection %s has no qube_id yet" % self.id)
+        found = (api or client()).get_connection(self.qube_id)
+        type_name = str((found or {}).get("type") or "") if isinstance(found, dict) else ""
+        if type_name in TYPES and type_name != self.connection_type:
+            self.connection_type = type_name
+            self._kit_store.save(self, fields=["connection_type"])
+        if remember:
+            # Only over no revision at all: an event applied since this row was loaded keeps its own.
+            if self._kit_store.update_all(CONNECTION, {"revision": 0}, id=self.id, revision=None):
+                self.revision = 0
+        return self.connection_type
 
     def not_checking_in(self):
         # type: () -> bool
@@ -256,7 +311,11 @@ class ConnectionMixin(object):
             found["id"],
         )
         self.qube_id = found["id"]
-        self._kit_store.save(self, fields=["qube_id"])
+        fields = ["qube_id"]
+        if found.get("type") in TYPES:
+            self.connection_type = found["type"]
+            fields.append("connection_type")
+        self._kit_store.save(self, fields=fields)
         return self.qube_id
 
     def link(self, record, kind, qb_id, edit_sequence=None, name=None):
@@ -267,12 +326,16 @@ class ConnectionMixin(object):
         id already linked in that kind's family (family_for) to another of your records moves
         to this one, and that's logged: the same QuickBooks record can stand for one of yours
         at a time. The same record and id linked with another kind of the family (an item
-        converted from service to non-inventory) changes the row's kind."""
+        converted from service to non-inventory) changes the row's kind.
+
+        Inside holding_links (a handler of a run or request from before the last company file
+        change) the row is written stale, for LinkCheck to look up on the file it opens now, and
+        it never displaces a current link (then it writes nothing and returns None)."""
         kind = str(kind)
         qb_id = "" if qb_id is None else str(qb_id)
         if not qb_id:
             raise ValueError("QuBe Sync: link needs a qb_id")
-
+        held = self.links_held_reason()
         store = self._kit_store
         family = family_for(kind)
         key = store.key_for(record)
@@ -291,6 +354,15 @@ class ConnectionMixin(object):
                         record_type=key[0],
                         record_id=key[1],
                     )
+                    if held and any(found is not None and found.current() for found in (taken, mine)):
+                        log.info(
+                            "QuBe Sync: connection %s: kept no %s link for %s, a current link stands: %s",
+                            self.id,
+                            kind,
+                            qb_id,
+                            held,
+                        )
+                        return None
                     if self._replaced(mine, by=taken):
                         log.info(
                             "QuBe Sync: connection %s: %s %s's %s %s replaced by %s",
@@ -322,6 +394,12 @@ class ConnectionMixin(object):
                         row.edit_sequence = str(edit_sequence)
                     if name is not None:
                         row.name = str(name)
+                    # Learned on the file it opens now: no longer the old file's. Held: to be checked.
+                    for column in CURRENT_LINK:
+                        setattr(row, column, None)
+                    row.review_name = None
+                    if held:
+                        row.stale_since = store.now()
                     store.save(row)
                     return row
             except store.integrity_errors:
@@ -330,6 +408,38 @@ class ConnectionMixin(object):
                 attempts += 1
                 if attempts >= 2:
                     raise
+
+    @contextlib.contextmanager
+    def holding_links(self, reason):
+        # type: (str) -> Iterator[None]
+        """Within it, link writes its rows stale (reason is logged) on this connection, whichever
+        object reaches it: kept per connection id, in a context variable. For the old company
+        file's answers."""
+        held = _HELD_LINKS.get()
+        token = _HELD_LINKS.set(dict(held or {}, **{str(self.id): reason}))
+        try:
+            yield
+        finally:
+            _HELD_LINKS.reset(token)
+
+    def links_held_reason(self):
+        # type: () -> Optional[str]
+        """Why link writes stale here now, or None."""
+        return (_HELD_LINKS.get() or {}).get(str(self.id))
+
+    def before_company_file_change(self, row):
+        # type: (Any) -> bool
+        """Whether row (a run or request) was made before the customer last switched this
+        connection to another company file: the old file's."""
+        store = self._kit_store
+        changed_at = store.utc(self.company_file_changed_at)
+        created_at = store.utc(getattr(row, "created_at", None))
+        return changed_at is not None and created_at is not None and created_at < changed_at
+
+    def set_up_again(self):
+        # type: () -> bool
+        """Whether to offer "Set up QuickBooks again": QuBe Sync has made it, set up or not."""
+        return bool(self.qube_id)
 
     def qb_id_for(self, record, kind):
         # type: (Any, Any) -> Optional[str]
@@ -341,7 +451,7 @@ class ConnectionMixin(object):
         and none is that kind."""
         store = self._kit_store
         type_name, id = store.key_for(record)
-        mine = {"connection_id": self.id, "record_type": type_name, "record_id": id}
+        mine = dict(CURRENT_LINK, connection_id=self.id, record_type=type_name, record_id=id)
         exact = store.first(QUICKBOOKS_RECORD, kind=str(kind), **mine)
         family = family_for(kind)
         if exact is not None or family == "name":
@@ -358,14 +468,117 @@ class ConnectionMixin(object):
 
     def quickbooks_record(self, qb_id, kind=None):
         # type: (Any, Optional[str]) -> Any
-        """The row for that QuickBooks id (with its kind, edit_sequence and name), or None.
-        With a kind, it's looked up in that kind's family; without one, in every family, and
-        an id found in more than one (the same counter value is a customer and an account)
-        raises ValueError, so the caller says which kind it means."""
-        rows = {"connection_id": self.id, "qb_id": str(qb_id)}
+        """The current (not stale) row for that QuickBooks id (with its kind, edit_sequence and
+        name), or None. With a kind, it's looked up in that kind's family; without one, in every
+        family, and an id found in more than one (the same counter value is a customer and an
+        account) raises ValueError, so the caller says which kind it means."""
+        rows = dict(CURRENT_LINK, connection_id=self.id, qb_id=str(qb_id))
         if kind is not None:
             return self._kit_store.first(QUICKBOOKS_RECORD, list=family_for(kind), **rows)
         return self._only_one(rows, "QuickBooks id %s" % qb_id)
+
+    def stale_links(self):
+        # type: () -> Any
+        """Its links still to be checked against the company file it opens now (the ORM's query)."""
+        return self._kit_store.query(QUICKBOOKS_RECORD, connection_id=self.id, stale_since__not=None)
+
+    def missing_links(self):
+        # type: () -> Any
+        """Its links the company file it opens now doesn't have: unused, checked again on the
+        next change."""
+        return self._kit_store.query(QUICKBOOKS_RECORD, connection_id=self.id, missing_since__not=None)
+
+    def review_links(self):
+        # type: () -> Any
+        """Its links the new company file has under another name: unused until confirm_link or
+        reject_link."""
+        return self._kit_store.query(QUICKBOOKS_RECORD, connection_id=self.id, review_since__not=None)
+
+    def checking_link(self, record):
+        # type: (Any) -> bool
+        """While record's link here waits for its check, nothing is sent for it
+        (Operation.start and Request.queue raise LinkBeingChecked), so a record already in
+        QuickBooks isn't added again."""
+        return self._kit_store.exists(QUICKBOOKS_RECORD, stale_since__not=None, **self._own_links(record))
+
+    def link_under_review(self, record):
+        # type: (Any) -> bool
+        """While record's link here waits for your decision (review_links), nothing is sent for
+        it either (LinkNeedsReview)."""
+        return self._kit_store.exists(QUICKBOOKS_RECORD, review_since__not=None, **self._own_links(record))
+
+    def wait_for_link_check(self, record, what):
+        # type: (Any, str) -> None
+        """Raises LinkBeingChecked or LinkNeedsReview for a held record, first making sure its
+        links' check is going (LinkCheck.revive), in case the last one failed or was lost."""
+        from ._link_check import LinkCheck
+
+        store = self._kit_store
+        stale_kinds = store.values(QUICKBOOKS_RECORD, "kind", stale_since__not=None, **self._own_links(record))
+        if stale_kinds:
+            LinkCheck.revive(self, stale_kinds)
+            stale_kinds = store.values(QUICKBOOKS_RECORD, "kind", stale_since__not=None, **self._own_links(record))
+        type_name, id = store.key_for(record)
+        if stale_kinds:
+            raise LinkBeingChecked(
+                "QuBe Sync: %s %s's link on connection %s is being checked on its new company file; "
+                "send %s again once it's settled" % (type_name, id, self.id, what)
+            )
+        if self.link_under_review(record):
+            raise LinkNeedsReview(
+                "QuBe Sync: %s %s's link on connection %s has another name on its new company file; "
+                "confirm_link or reject_link it, then send %s again" % (type_name, id, self.id, what)
+            )
+
+    def confirm_link(self, link):
+        # type: (Any) -> Any
+        """A link under review is the same record after all: current again, with the name
+        QuickBooks has. Takes the row or its id."""
+        with self._kit_store.atomic():
+            row = self._own_review_link(link)
+            if row.review_name is not None:
+                row.name = row.review_name
+            row.review_since = None
+            row.review_name = None
+            row.missing_since = None
+            row.stale_since = None
+            self._kit_store.save(row, fields=["name", "review_since", "review_name", "missing_since", "stale_since"])
+        return row
+
+    def reject_link(self, link):
+        # type: (Any) -> Any
+        """A link under review isn't the same record: kept as missing, so the record is matched
+        by name (or added) when it's next sent."""
+        with self._kit_store.atomic():
+            row = self._own_review_link(link)
+            row.review_since = None
+            row.review_name = None
+            row.missing_since = self._kit_store.now()
+            self._kit_store.save(row, fields=["review_since", "review_name", "missing_since"])
+        return row
+
+    def check_stale_links(self):
+        # type: () -> List[Any]
+        """Queues the checks of its stale links (qubesync.kit.LinkCheck), when it's connected and
+        has any. The kit does this on its events; call it to start them again after a check
+        failed. Returns the requests."""
+        from ._link_check import LinkCheck
+
+        return LinkCheck.start(self)
+
+    def _own_links(self, record):
+        # type: (Any) -> Dict[str, Any]
+        type_name, id = self._kit_store.key_for(record)
+        return {"connection_id": self.id, "record_type": type_name, "record_id": id}
+
+    def _own_review_link(self, link):
+        # type: (Any) -> Any
+        id = getattr(link, "id", link)
+        # Locked, so two settles of one link at once can't both take it.
+        row = self._kit_store.first(QUICKBOOKS_RECORD, lock=True, connection_id=self.id, id=id, review_since__not=None)
+        if row is None:
+            raise ValueError("QuBe Sync: link %r isn't under review on connection %s" % (link, self.id))
+        return row
 
     # The record's own link is a different row from the one holding this qb_id, so it gives way.
     @staticmethod
@@ -425,10 +638,13 @@ class RunMixin(object):
     reference is new for every run and sent with it, and every event is checked against it and
     the connection's qube_id. revision is the last event applied; state ("starting", then the
     run's own: "running", "awaiting_input", "completed", "failed", "cancelled") and outcome
-    are the run's as of that event. question and links are the question it's asking, if any,
-    for the question template. input is what the run was started with. A start QuBe Sync
-    refused (a 4xx), or whose input raised, leaves state "failed"; one that got no answer (a
-    timeout, a 5xx, a dropped connection) stays "starting", for retry_start().
+    are the run's as of that event ("cancelling" after your user's cancel, until the next
+    event). question and links are the question it's asking, if any, for the question template.
+    input is what the run was started with. headline is the last event's sentence for a person
+    (shown, never parsed). A start QuBe Sync refused (a 4xx), or whose input raised, leaves state
+    "failed" with the refusal as its error; one that got no answer (a timeout, a 5xx, a dropped
+    connection) stays "starting", for retry_start(). One refused as realtime_required is
+    "realtime_required", with that error, and isn't ended: retry_start() sends it once upgraded.
     """
 
     _kit_store = None  # type: Any
@@ -495,6 +711,17 @@ class RunMixin(object):
         # type: () -> bool
         return self.state == "failed"
 
+    def realtime_required(self):
+        # type: () -> bool
+        """Refused because its connection is standard; retry_start() once it's upgraded."""
+        return self.state == "realtime_required"
+
+    def with_errors(self):
+        # type: () -> bool
+        """A completed run that ended on an outcome with errors (push_records'
+        pushed_with_errors): some of its records failed, so it needs a look."""
+        return self.state == "completed" and (self.outcome or "").endswith("_with_errors")
+
     def cancelled(self):
         # type: () -> bool
         """Cancelled by your app (state "cancelled"), or a chart that ended on its own
@@ -514,7 +741,7 @@ class RunMixin(object):
         # type: () -> bool
         """Confirmed, not ended, and quiet for QUIET_AFTER_SECONDS while running or waiting on a
         question this app never received: its webhook may have been lost."""
-        return self._quiet() and (self.state == "running" or self._question_missing())
+        return self._quiet() and (self.state in ("running", "cancelling") or self._question_missing())
 
     def _quiet(self):
         # type: () -> bool
@@ -546,11 +773,17 @@ class RunMixin(object):
                 return t("status.added")
             if outcome in ("", "completed"):
                 return t("status.done")
+            if outcome.endswith("_with_errors"):
+                return t("status.done_with_errors")
             return t("status.done_with", outcome=_humanize(outcome))
         if state == "failed":
             return t("status.failed")
+        if state == "realtime_required":
+            return self.error_message or t("status.realtime_required")
         if state == "awaiting_input":
             return t("status.needs_answer")
+        if state == "cancelling":
+            return t("status.cancelling")
         return t("status.running")
 
     @property
@@ -579,8 +812,9 @@ class RunMixin(object):
     @property
     def error_message(self):
         # type: () -> Optional[str]
-        """A failed run's message: its error's own (a sentence, or the message of a code,
-        message and detail), else its outcome in words, or None."""
+        """A failed run's message: its error's own (a sentence, or the message of QuBe Sync's
+        {code, type, message, quickbooks_message, hint}, or of 0.4.0's code, message and
+        detail), else its outcome in words, or None."""
         error = self.error
         text = None
         if isinstance(error, str):
@@ -599,11 +833,13 @@ class RunMixin(object):
     @property
     def error_detail(self):
         # type: () -> Optional[str]
-        """The error's detail, when it carries one apart from its message."""
+        """What to do about the error: its hint, else its detail, when apart from its message."""
         error = self.error
         if not isinstance(error, dict):
             return None
-        detail = ("" if error.get("detail") is None else str(error.get("detail"))).strip()
+        detail = ("" if error.get("hint") is None else str(error.get("hint"))).strip()
+        if not detail:
+            detail = ("" if error.get("detail") is None else str(error.get("detail"))).strip()
         if not detail or detail == self.error_message:
             return None
         return detail
@@ -628,12 +864,34 @@ class QuickbooksRecordMixin(object):
     terms...) has its own, while the same counter value turns up in several families. So a row
     is unique by connection, family and qb_id, and by connection, kind and your record (one
     contact can be both a customer and a vendor, as two QuickBooks names).
+
+    A row with stale_since is the old company file's, after connection.company_file_changed,
+    until qubesync.kit.LinkCheck looks it up on the new file; one with missing_since wasn't there;
+    one with review_since was, under another name (review_name), and waits for
+    Connection.confirm_link or reject_link. None of them is used: every reader takes current ones.
     """
 
     _kit_store = None  # type: Any
 
     NAME_KINDS = NAME_KINDS
     family_for = staticmethod(family_for)
+
+    def stale(self):
+        # type: () -> bool
+        return self.stale_since is not None
+
+    def missing(self):
+        # type: () -> bool
+        return self.missing_since is not None
+
+    def under_review(self):
+        # type: () -> bool
+        return self.review_since is not None
+
+    def current(self):
+        # type: () -> bool
+        """Used by the kit: not stale, missing or under review."""
+        return not (self.stale() or self.missing() or self.under_review())
 
     @property
     def record(self):

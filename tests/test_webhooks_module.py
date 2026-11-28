@@ -192,8 +192,11 @@ def test_missing_keys_read_as_none(event, type_name):
         value = getattr(parsed, name)
         if name in ("type", "event", "dedupe_key", "page_request_id"):
             continue
-        if name in ("perhaps_applied", "response_xml_omitted"):
+        if name in ("perhaps_applied", "response_xml_omitted", "setup_cancelled", "stalled", "resumed", "company_file_changed"):
             assert value is False, name
+            continue
+        if name == "connected":
+            assert value is True, name
             continue
         assert value is None, name
     assert parsed.get("nothing") is None
@@ -238,6 +241,21 @@ def test_typed_accessors():
     ready = [e for e in by_type("name_index") if e.event == "name_index.ready"][0]
     assert ready.name_index["records"] == 1240
     assert ready.timestamp == T
+
+
+def test_a_connection_event_says_which_it_is():
+    (case,) = [c for c in EVENTS if c["name"] == "connection.company_file_changed"]
+    event = webhooks.parse(case["body"])
+    assert event.type == "connection"
+    assert event.connection_id == "0196a1c0-0000-7000-8000-00000000c001"
+    assert event.revision == 5
+    assert event.company_file_changed
+    assert not event.connected
+
+    for name in ("connected", "setup_cancelled", "stalled", "resumed"):
+        other = webhooks.parse('{"event":"connection.%s"}' % name)
+        assert getattr(other, name)
+        assert not other.company_file_changed
 
 
 def test_every_workflow_run_event_and_notification_has_a_headline():

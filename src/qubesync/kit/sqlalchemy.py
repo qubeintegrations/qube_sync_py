@@ -62,6 +62,7 @@ from ._models import (
 )
 from ._settings import settings
 from ._store import (
+    CURRENT_LINK,
     CONNECTION,
     NOTIFICATION,
     QUEUED_REQUEST,
@@ -130,6 +131,11 @@ class Connection(ConnectionMixin, Base):
     status = Column(String(255), nullable=False, default="pending")
     stall_reason = Column(String(255))
     revision = Column(Integer)
+    # "realtime", "standard" or "simulated": as onboarding made it, then as its events say.
+    connection_type = Column(String(20), nullable=False, default="realtime", server_default="realtime")
+    # When it last switched company file, and that event's revision (connection.company_file_changed).
+    company_file_changed_at = Column(DateTime)
+    company_file_revision = Column(Integer)
     created_at = Column(DateTime, nullable=False, default=_now)
     updated_at = Column(DateTime, nullable=False, default=_now, onupdate=_now)
 
@@ -177,6 +183,7 @@ class Run(RunMixin, Base):
     links = Column(JSONText)
     run_url = Column(String(255))
     cancel_url = Column(String(255))
+    headline = Column(Text)
     created_at = Column(DateTime, nullable=False, default=_now)
     updated_at = Column(DateTime, nullable=False, default=_now, onupdate=_now)
 
@@ -229,6 +236,12 @@ class QuickbooksRecord(QuickbooksRecordMixin, Base):
     name = Column(String(255))
     record_type = Column(String(100))
     record_id = Column(String(255))
+    # The old company file's until checked (stale_since); not on the new one (missing_since);
+    # on it under another name (review_since, review_name). None of them is used.
+    stale_since = Column(DateTime)
+    missing_since = Column(DateTime)
+    review_since = Column(DateTime)
+    review_name = Column(String(255))
     created_at = Column(DateTime, nullable=False, default=_now)
     updated_at = Column(DateTime, nullable=False, default=_now, onupdate=_now)
 
@@ -389,6 +402,28 @@ class SQLAlchemyStore(Store):
         cls = query.column_descriptions[0]["entity"]
         return [row[0] for row in query.with_entities(cls.id).order_by(cls.id).limit(limit)]
 
+    def update_all(self, model_name, values, **filters):
+        # type: (str, Dict[str, Any], **Any) -> int
+        session = self.session()
+        count = self.query(model_name, **filters).update(dict(values), synchronize_session="fetch")
+        if not session.info.get(_DEPTH, 0):
+            session.commit()
+        return count
+
+    def refresh(self, row):
+        # type: (Any) -> None
+        self.session().refresh(row)
+
+    def values(self, model_name, column, **filters):
+        # type: (str, str, **Any) -> List[Any]
+        attribute = getattr(self.model(model_name), column)
+        rows = self.query(model_name, **filters).with_entities(attribute).distinct()
+        return sorted(row[0] for row in rows)
+
+    def count(self, model_name, **filters):
+        # type: (str, **Any) -> int
+        return self.query(model_name, **filters).count()
+
     def delete_all(self, model_name, **filters):
         # type: (str, **Any) -> int
         # "fetch": the deleted rows leave the session too, so none is read back stale.
@@ -401,7 +436,8 @@ class SQLAlchemyStore(Store):
     def with_link(self, query, connection_id, linked):
         # type: (Any, Any, bool) -> Any
         query, model = self._query_of(query)
-        found = self._exists(QuickbooksRecord, model, connection_id=connection_id)
+        # Current links only: a stale, missing or under-review one isn't used.
+        found = self._exists(QuickbooksRecord, model, connection_id=connection_id, **CURRENT_LINK)
         return _where(query, found if linked else ~found)
 
     def with_run(self, query, connection_id, operation, states):

@@ -6,6 +6,8 @@ Rails engine's partials are rendered:
     {% qube_question invoice "create_invoice" %}
     {% qube_sync_status invoice "create_invoice" as sync %}{% if sync.status != "in_quickbooks" %}...
     {% qube_error %}  (a route's message, on a page without the other two: a disconnect's)
+    {% qube_manage_connection connection %}  ("Set up QuickBooks again", "Use a different company file")
+    {% qube_review_links connection %}  (links the new company file has under another name)
     {% qube_assets stylesheet=True %}  (in your base template's <head>: the behaviour script,
                                         and the opt-in stylesheet)
 
@@ -61,6 +63,35 @@ def qube_sync_status(record, operation, connection=None):
 def qube_error(context):
     """The message a route left in the session (a disconnect refused, say), once."""
     return {"message": take_error(context.get("request"))}
+
+
+@register.inclusion_tag("qubesync/manage_connection.html", takes_context=True)
+def qube_manage_connection(context, connection):
+    """A set-up connection's "Set up QuickBooks again" and, unless it's simulated, "Use a
+    different company file", or nothing while it isn't set up."""
+    from django.urls import reverse
+
+    manage = kit.ManageConnectionView(
+        connection,
+        lambda c: reverse("qubesync:connection_onboarding", args=[c.pk]),
+        lambda c: reverse("qubesync:connection_company_file", args=[c.pk]),
+    )
+    return _with_page(context, {"manage": manage})
+
+
+@register.inclusion_tag("qubesync/review_links.html", takes_context=True)
+def qube_review_links(context, connection, label=None):
+    """A connection's links under review, each with "Same record" and "Not the same", or nothing
+    when none is. label (a callable from your context) gives a record's words."""
+    from django.urls import reverse
+
+    review = kit.ReviewLinksView(
+        connection,
+        lambda c, link: reverse("qubesync:connection_confirm_link", args=[c.pk, link.pk]),
+        lambda c, link: reverse("qubesync:connection_reject_link", args=[c.pk, link.pk]),
+        label=label,
+    )
+    return _with_page(context, {"review": review})
 
 
 @register.simple_tag

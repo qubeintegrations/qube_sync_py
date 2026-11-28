@@ -16,7 +16,8 @@ Your app's code lives in quickbooks_desktop/:
     quickbooks_desktop/create_invoice.py      an Operation subclass per way it starts a workflow
     quickbooks_desktop/find_customer.py       a Request subclass per plain request it queues
     quickbooks_desktop/connection_events.py   a ConnectionEvents subclass, for a connection's
-                                              connected, setup_cancelled, stalled and resumed
+                                              connected, setup_cancelled, stalled, resumed and
+                                              company_file_changed
 
 The routes come from your framework's adapter: qubesync.django, qubesync.flask or
 qubesync.fastapi (pip install "qubesync[django]", say). Nothing here imports a framework.
@@ -24,17 +25,21 @@ qubesync.fastapi (pip install "qubesync[django]", say). Nothing here imports a f
 from ..v2 import APIError, Client
 from . import mapping
 from ._connection_events import ConnectionEvents
-from ._defaults import CacheDedupe, DatabaseDedupe, InProcessQueue, client, log_retry
+from ._defaults import CacheDedupe, DatabaseDedupe, InProcessQueue, client, log_retry, quick_client
 from ._errors import (
     CONFIG_FILE,
+    LinkBeingChecked,
+    LinkNeedsReview,
     MissingReference,
     NotConfigured,
     NotConnected,
     NotReady,
+    OldFileWorkPending,
     RealtimeRequired,
     UnknownOperation,
 )
 from ._job import perform, retry_delay, run
+from ._link_check import LinkCheck
 from ._models import family_for, prune_runs
 from ._operation import NETWORK_ERRORS, Operation, without_nils
 from ._request import Request
@@ -46,7 +51,11 @@ from ._views import (
     CellView,
     ChoiceView,
     DetailView,
+    FactView,
     FieldView,
+    PickedView,
+    ManageConnectionView,
+    ReviewLinksView,
     OptionView,
     QuestionView,
     RowsView,
@@ -57,8 +66,13 @@ from ._views import (
 from ._sync_status import SyncStatus
 from ._web import (
     CHANGED,
+    MOVED_ON,
     DISCONNECT_NO_ANSWER,
     ERROR_KEY,
+    REFUSAL_KEY,
+    back_with_refusal,
+    kept_refusal,
+    question_context_kept,
     MAX_WEBHOOK_BODY,
     NO_ANSWER,
     NOT_QUIET,
@@ -84,6 +98,9 @@ from ._web import (
     disconnect,
     number,
     onboarding,
+    company_file,
+    confirm_link,
+    reject_link,
     owner_answers,
     question_context,
     receive,
@@ -106,6 +123,9 @@ __all__ = [
     # errors
     "NotConfigured",
     "NotReady",
+    "LinkBeingChecked",
+    "LinkNeedsReview",
+    "OldFileWorkPending",
     "MissingReference",
     "NotConnected",
     "RealtimeRequired",
@@ -113,11 +133,13 @@ __all__ = [
     # the bases
     "Operation",
     "Request",
+    "LinkCheck",
     "ConnectionEvents",
     "SyncStatus",
     "family_for",
     # the client
     "client",
+    "quick_client",
     "log_retry",
     "Client",
     "APIError",
@@ -135,6 +157,9 @@ __all__ = [
     "receive",
     "connect",
     "onboarding",
+    "company_file",
+    "confirm_link",
+    "reject_link",
     "disconnect",
     "answer",
     "search",
@@ -145,6 +170,7 @@ __all__ = [
     "question_context",
     "run_status_context",
     "CHANGED",
+    "MOVED_ON",
     "NOT_STARTING",
     "NOT_QUIET",
     "REDELIVERY_REFUSED",
@@ -152,6 +178,10 @@ __all__ = [
     "RUNS_GOING",
     "DISCONNECT_NO_ANSWER",
     "ERROR_KEY",
+    "REFUSAL_KEY",
+    "back_with_refusal",
+    "kept_refusal",
+    "question_context_kept",
     "SIGNATURE_HEADER",
     "SIGNATURE_HINTS",
     "MAX_WEBHOOK_BODY",
@@ -176,8 +206,12 @@ __all__ = [
     "RowView",
     "CellView",
     "DetailView",
+    "FactView",
+    "PickedView",
     "OptionView",
     "RunStatusView",
+    "ManageConnectionView",
+    "ReviewLinksView",
     "STALL_REASONS",
     "ASSETS",
     "STATIC_DIR",

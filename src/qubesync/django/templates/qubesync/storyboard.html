@@ -6,7 +6,7 @@ and the files to override for it. It fills the block content of layout (the stor
 setting), else of qubesync/storyboard/page.html. Its styles are the opt-in stylesheet's, all
 under .qube-storyboard.
 {% endcomment %}
-{% block content %}
+{% block content %}{% autoescape on %}
 <div class="qube-storyboard" id="qube-storyboard">
   <header class="qube-storyboard-header">
     <div>
@@ -24,7 +24,6 @@ under .qube-storyboard.
       {% endfor %}
     </fieldset>
   </header>
-  {% if storyboard.notice %}<p class="qube-storyboard-notice" role="status">{{ storyboard.notice }}</p>{% endif %}
   <div class="qube-storyboard-body">
     <nav class="qube-storyboard-nav" aria-label="Screens">
       {% for group in storyboard.nav %}
@@ -58,6 +57,7 @@ under .qube-storyboard.
           {% include "qubesync/question/question.html" with question=entry.question %}
           {% endif %}
         </div>
+        {# Under the question, where the answer was given, so it's seen. #}{% if storyboard.single and storyboard.notice %}<p class="qube-storyboard-notice" role="status">{{ storyboard.notice }}</p>{% endif %}
         {% if entry.files %}
         <details class="qube-storyboard-files">
           <summary>Override files ({{ entry.files|length }})</summary>
@@ -71,4 +71,4 @@ under .qube-storyboard.
     </div>
   </div>
 </div>
-{% endblock %}
+{% endautoescape %}{% endblock %}

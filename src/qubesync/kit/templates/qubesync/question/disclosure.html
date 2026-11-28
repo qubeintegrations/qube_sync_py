@@ -1,0 +1,9 @@
+{#- A form after a promoted row (question.disclosed: a name clash's rename), behind "or <its
+    label>…". Opened, its submit is the main action and the row's button steps back (stylesheet);
+    a refused answer for it opens it, and the script puts the focus in its first field. -#}
+{% autoescape true %}
+<details class="qube-choice-disclosure" data-qube-disclosure{% if choice.refused %} open{% endif %}>
+  <summary class="{{ qube_classes('button_ghost', 'qube-choice-button') }}" data-qube-button="ghost">{{ qube_t('question.disclose_choice', label=question.mid_sentence(choice.label)) }}</summary>
+  {% with exits=[], detached=false %}{% include "qubesync/question/choice.html" %}{% endwith %}
+</details>
+{% endautoescape %}

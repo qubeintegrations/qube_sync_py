@@ -204,17 +204,41 @@ def run_status_view(screen, answer_url):
 
 def question_view(screen, answer_url, search_url):
     # type: (Screen, str, str) -> QuestionView
-    return QuestionView(screen.sample["prompt"], action_url=answer_url, search_url=search_url, error=screen.sample.get("error"))
+    prompt = screen.sample["prompt"]
+    refused = screen.sample.get("refused")
+    refusal = dict(refused, token=prompt.get("token"), message=screen.sample.get("error")) if refused else None
+    return QuestionView(
+        prompt, action_url=answer_url, search_url=search_url, error=None if refusal else screen.sample.get("error"), refusal=refusal
+    )
 
 
-def matches(screen, field, q):
-    # type: (Optional[Screen], Any, Any) -> List[Dict[str, Any]]
-    """The sample's matches for a search: at most 20 whose label holds q."""
+def matches(screen, field, q, row=None):
+    # type: (Optional[Screen], Any, Any, Any) -> List[Dict[str, Any]]
+    """The sample's matches for a search: at most 20 whose label holds q. In a rows field, only
+    the records of the row's kind, as QuBe Sync's search scopes by row."""
     if screen is None or screen.kind != "question":
         return []
     listed = (screen.sample.get("search") or {}).get(str(field or "")) or []
+    kind = _row_kind(screen.sample, str(field or ""), str(row)) if row else None
     q = str(q or "").strip().lower()
-    return [m for m in listed if q in str(m.get("label") or "").lower()][:20]
+    return [
+        m for m in listed if (kind is None or m.get("kind") is None or m.get("kind") == kind) and q in str(m.get("label") or "").lower()
+    ][:20]
+
+
+def _row_kind(sample, field, row):
+    # type: (Dict[str, Any], str, str) -> Optional[str]
+    # The kind of record a rows field's column takes in that row (its "kinds"), or None.
+    name, _, column = field.partition(".")
+    if not column:
+        return None
+    for choice in sample["prompt"].get("choices") or []:
+        for f in choice.get("fields") or []:
+            if f.get("name") == name and f.get("type") == "rows":
+                for r in f.get("rows") or []:
+                    if r.get("key") == row:
+                        return (r.get("kinds") or {}).get(column)
+    return None
 
 
 def override_path(piece):
@@ -281,9 +305,17 @@ def _question_pieces(sample):
     view = QuestionView(prompt, action_url="", search_url="")
     if view.picks:
         pieces.extend(["question/picks", "question/pick"])
-    if view.forms or view.exits:
+    if view.searches:
+        pieces.append("question/inline_search")
+    if view.disclosed:
+        pieces.append("question/disclosure")
+    if view.forms or view.exits or view.alongside or view.disclosed:
         pieces.append("question/choice")
-    if view.exits:
+    if view.choices:
+        pieces.append("question/submit")
+    if view.joined_form is not None and view.exits:
+        pieces.append("question/exit_button")
+    if view.joined_form is None and view.exits:
         pieces.append("question/footer")
     if sample.get("error"):
         pieces.append("error")

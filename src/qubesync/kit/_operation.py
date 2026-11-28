@@ -9,6 +9,7 @@ import requests
 from ..v2 import APIError
 from ._defaults import client
 from ._errors import NotConnected, RealtimeRequired
+from . import _old_file_work as _old
 from ._models import advance_sync_mark
 from ._settings import settings
 from ._store import RUN
@@ -27,11 +28,93 @@ NETWORK_ERRORS = (requests.ConnectionError, requests.Timeout)
 
 REALTIME_REQUIRED = "Workflows run on realtime connections, and this one is standard."
 
+# A start sent again by retry_start: one that got no answer, or one refused as realtime_required.
+RETRYABLE_STATES = ("starting", "realtime_required")
+
 
 def _detail(error):
     # type: (APIError) -> Optional[str]
     detail = error.errors.get("detail") if isinstance(error.errors, dict) else None
     return detail if isinstance(detail, str) and detail else None
+
+
+def _refusal_message(error):
+    # type: (APIError) -> str
+    # A sentence from a refusal's body: {"errors": a sentence, {code, detail}, {field: [messages]}
+    # or [{path, message}]}, or {"error": a sentence}.
+    from ._messages import t
+
+    try:
+        parsed = json.loads(error.body) if isinstance(error.body, (str, bytes)) else error.body
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        parsed = {}
+    errors = parsed["errors"] if "errors" in parsed else parsed.get("error")
+    text = ""
+    if isinstance(errors, str):
+        text = errors
+    elif isinstance(errors, list):
+        parts = []
+        for item in errors:
+            if isinstance(item, dict):
+                parts.append(": ".join(str(v) for v in (item.get("path"), item.get("message")) if v is not None))
+            else:
+                parts.append(str(item))
+        text = "; ".join(parts)
+    elif isinstance(errors, dict):
+        if isinstance(errors.get("detail"), str):
+            text = errors["detail"]
+        else:
+            text = "; ".join(
+                "%s %s" % (str(field).replace("_", " "), ", ".join(str(m) for m in (msgs if isinstance(msgs, list) else [msgs])))
+                for field, msgs in errors.items()
+            )
+    return text.strip() or t("status.not_started")
+
+
+def _linkable(event):
+    # type: (Any) -> List[Any]
+    # The (path, entry) pairs link_references links, from a "records" notification or an ending.
+    data = event.get("data")
+    records = data.get("records") if event.get("name") == "records" and isinstance(data, dict) else None
+    if isinstance(records, list):
+        pairs = []
+        for entry in records:
+            found = entry.get("record") if isinstance(entry, dict) else None
+            if not (isinstance(found, dict) and found.get("list_id")):
+                continue
+            shown = {key: found[key] for key in ("list_id", "type", "full_name", "edit_sequence") if key in found}
+            shown.update({key: entry[key] for key in ("kind", "action", "sent") if key in entry})
+            pairs.extend((path, shown) for path in (entry.get("paths") or []))
+        return pairs
+
+    output = event.get("output")
+    refs = output.get("refs") if isinstance(output, dict) else None
+    if not isinstance(refs, dict):
+        return []
+    return [
+        (path, {"list_id": entry["list_id"], "type": entry.get("type")})
+        for path, entry in refs.items()
+        if isinstance(entry, dict) and entry.get("list_id")
+    ]
+
+
+def _latest_run(connection, record, slug):
+    # type: (Any, Any, str) -> Any
+    store = connection._kit_store
+    type_name, record_id = store.key_for(record)
+    return store.first(
+        RUN, order=["-created_at", "-id"], connection_id=connection.id, record_type=type_name, record_id=record_id, operation=slug
+    )
+
+
+def _stamp_sent(row, model):
+    # type: (Any, str) -> None
+    # Each send stamps updated_at: OldFileWork's margin counts from the last one.
+    store = row._kit_store
+    store.update_all(model, {"updated_at": store.now()}, id=row.id)
+    store.refresh(row)
 
 
 def without_nils(value):
@@ -97,7 +180,11 @@ class Operation(object):
         """Starts the operation's run for record (saved) on connection (one with a qube_id) and
         returns the run row, or returns the record's run there that hasn't ended (run.reused),
         sending its start again while unconfirmed. The README's "Writing an operation" says how a
-        refusal, a raising input and no answer leave the row."""
+        refusal, a raising input and no answer leave the row.
+
+        On a standard connection it raises RealtimeRequired before writing a run or calling QuBe
+        Sync; for a record whose link waits for its check after a company file change,
+        LinkBeingChecked (or LinkNeedsReview), so nothing is sent for it until it's settled."""
         if not cls._made_by_qube_sync(connection):
             raise NotConnected(
                 "QuBe Sync: %s.start needs a connection QuBe Sync has made (one with a qube_id): "
@@ -105,6 +192,11 @@ class Operation(object):
             )
         if not cls.slug or not cls.workflow:
             raise NotImplementedError("%s needs its workflow and slug" % cls.__name__)
+        if connection.standard():
+            cls._raise_realtime_required(connection)
+        # First, so a live old run is cancelled even while the record's links are checked.
+        _old.settle_run(_latest_run(connection, record, cls.slug), connection)
+        connection.wait_for_link_check(record, cls.__name__)
 
         run, input_error = cls._claim_run(record, connection)
         if input_error is not None:
@@ -112,7 +204,7 @@ class Operation(object):
         if not run.reused:
             return cls._send_start(run, run.input)
         if cls._unconfirmed_start(run):
-            run = cls._send_start(run, run.input)
+            run = cls.retry_start(run)
             run.reused = True
         return run
 
@@ -132,6 +224,9 @@ class Operation(object):
                 record_id=record_id,
                 operation=cls.slug,
             )
+            if _old.old(going, locked):
+                # Made from before the change since start settled it: settled on the next try.
+                _old.pending(going, "it's being settled")
             if going is not None and not going.ended():
                 going.reused = True
                 return going, None
@@ -161,11 +256,20 @@ class Operation(object):
         store.save(run)
         return run, None
 
-    # Sent, but no answer from QuBe Sync yet.
+    # Sent, but no answer from QuBe Sync yet (or refused as realtime_required).
     @staticmethod
     def _unconfirmed_start(run):
         # type: (Any) -> bool
-        return not run.qube_run_id and run.state == "starting"
+        return not run.qube_run_id and run.state in RETRYABLE_STATES
+
+    @staticmethod
+    def _raise_realtime_required(connection):
+        # type: (Any) -> None
+        raise RealtimeRequired(
+            "QuBe Sync: workflows run on realtime connections, and connection %s is standard. Upgrade it to "
+            "realtime from its page in the QuBe Sync dashboard (its type can't be changed through the API), "
+            "then start the run again." % connection.id
+        )
 
     @classmethod
     def retry_start(cls, run):
@@ -175,18 +279,46 @@ class Operation(object):
         answers a repeat of a start it took with the run that start made (201,
         Idempotent-Replayed: true) rather than starting another, for as long as that run is
         kept (60 days after it ends); a start it never took starts now. Returns the run; a run
-        already answered is returned as it is."""
+        already answered is returned as it is. A start refused as realtime_required is sent
+        again too, once the connection isn't standard: QuBe Sync stored nothing for it.
+
+        A run from before its connection's company file change is never sent again: it's settled
+        with QuBe Sync and the record started afresh, or OldFileWorkPending is raised."""
         if run.qube_run_id:
             return run
-        if run.state != "starting":
+        if run.state not in RETRYABLE_STATES:
             raise ValueError(
-                "QuBe Sync: run %s is %s: only a start that got no answer is sent again" % (run.id, run.state)
+                "QuBe Sync: run %s is %s: only a start that got no answer, or one refused as "
+                "realtime_required, is sent again" % (run.id, run.state)
             )
+        if run.connection.before_company_file_change(run):
+            return cls._start_afresh(run)
+        if run.connection.standard():
+            cls._raise_realtime_required(run.connection)
+        if run.realtime_required():
+            run.state = "starting"
+            run.error = None
+            run._kit_store.save(run, fields=["state", "error"])
         return cls._send_start(run, run.input)
+
+    # An old file's unconfirmed start: settled with QuBe Sync, then the record started as it is now.
+    @classmethod
+    def _start_afresh(cls, run):
+        # type: (Any) -> Any
+        store = run._kit_store
+        try:
+            record = cls.record_for(run)
+        except store.not_found_errors:
+            record = None
+        if record is None:
+            raise ValueError("QuBe Sync: run %s's %s %s is gone" % (run.id, run.record_type, run.record_id))
+        _old.settle_run(run, run.connection)
+        return cls.start(record, run.connection)
 
     @classmethod
     def _send_start(cls, run, input):
         # type: (Any, Any) -> Any
+        _stamp_sent(run, RUN)  # the old-file margin counts from the last send
         try:
             started = client().start_run(
                 run.connection.qube_id,
@@ -196,10 +328,11 @@ class Operation(object):
                 webhook_url=run.webhook_url,
             )
         except APIError as error:
-            if cls._refused(error):
-                cls._mark_failed(run)
-            if error.code == "realtime_required":
+            if error.status == 422 and error.code == "realtime_required":
+                cls._mark_realtime_required(run, _detail(error) or REALTIME_REQUIRED)
                 raise RealtimeRequired(_detail(error) or REALTIME_REQUIRED) from error
+            if cls._refused(error):
+                cls._mark_failed(run, error)
             raise
         return cls._record_start(run, started if isinstance(started, dict) else {})
 
@@ -210,11 +343,25 @@ class Operation(object):
         # type: (APIError) -> bool
         return 400 <= error.status < 500 and error.status != 409
 
+    # Kept, not failed: QuBe Sync stored nothing, so the same start works once it's upgraded.
     @classmethod
-    def _mark_failed(cls, run):
-        # type: (Any) -> None
+    def _mark_realtime_required(cls, run, detail):
+        # type: (Any, str) -> None
+        run.state = "realtime_required"
+        run.error = {"code": "realtime_required", "detail": detail}
+        run._kit_store.save(run, fields=["state", "error"])
+
+    # Failed with QuBe Sync's refusal as its error, so the run status says why.
+    @classmethod
+    def _mark_failed(cls, run, error):
+        # type: (Any, APIError) -> None
         run.state = "failed"
-        run._kit_store.save(run, fields=["state"])
+        run.error = {
+            "code": "refused",
+            "message": _refusal_message(error),
+            "detail": "QuBe Sync refused the start (%s)." % error.status,
+        }
+        run._kit_store.save(run, fields=["state", "error"])
 
     @classmethod
     def _record_start(cls, run, started):
@@ -224,7 +371,7 @@ class Operation(object):
         links = started.get("links") if isinstance(started.get("links"), dict) else {}
         with run._kit_store.locked(run) as locked:
             locked.qube_run_id = started.get("id")
-            locked.run_url = links.get("run")
+            locked.run_url = links.get("self") or links.get("run")  # a WorkflowRun's link is self; a webhook's, run
             locked.cancel_url = links.get("cancel")
             if locked.state == "starting" and started.get("state"):
                 locked.state = started["state"]
@@ -304,6 +451,9 @@ class Operation(object):
         with store.locked(self.run) as run:
             self.run = run
             self._apply(event)
+        connection = self.connection
+        if connection.before_company_file_change(self.run):
+            _old.check_held_links(connection)
 
     def question(self, event):
         # type: (Any) -> None
@@ -355,50 +505,44 @@ class Operation(object):
 
     def link_references(self, event, fn):
         # type: (Any, Callable[[str, Dict[str, Any]], Any]) -> List[Any]
-        """Links each QuickBooks record an ending carries (event output's "references", keyed
-        by the input's path: "customer_ref", "invoice_line_add.0.item_ref") to the record of
-        yours fn returns for it, on this run's connection, so the next run refers to it by id.
-        fn gets the path and the entry (kind, outcome and record: the record's own list as
-        "type", with list_id, edit_sequence and full_name) and returns your record, or None to
-        skip it. An entry with no record (not found, or not reached before a cancel) is
-        skipped. Works on an added ending and on a cancelled one, which can carry some.
-        Returns the rows linked.
+        """Links the QuickBooks records a run settled to the records of yours fn returns for
+        them, on this run's connection, so the next run refers to them by id. Takes either event
+        that carries them:
+
+        - a "records" notification, sent as each pass settles them: event.data["records"], each
+          with paths, action (picked, created, ...), kind, sent and record;
+        - an ending: event output's "refs", {path: {list_id, type}} for every reference.
+
+        fn gets the input's path ("customer_ref", "invoice_line_add.0.item_ref") and the entry
+        (list_id, type, and from a notification also kind, action, full_name, edit_sequence,
+        sent), and returns your record, or None to skip it. Returns the rows linked.
 
             self.link_references(event, lambda path, entry: customer if path == "customer_ref" else None)
         """
-        output = event.get("output")
-        references = output.get("references") if isinstance(output, dict) else None
-        if not isinstance(references, dict):
-            return []
-
         linked = []
-        for path, entry in references.items():
-            if not (isinstance(entry, dict) and isinstance(entry.get("record"), dict)):
-                continue
-            found = entry["record"]
-            if not found.get("list_id"):
-                continue
+        for path, entry in _linkable(event):
             app_record = fn(path, entry)
             if app_record is None:
                 continue
-            kind = found.get("type") or entry.get("kind")
-            linked.append(
-                self.connection.link(
-                    app_record,
-                    kind=kind,
-                    qb_id=found["list_id"],
-                    edit_sequence=found.get("edit_sequence"),
-                    name=found.get("full_name"),
-                )
+            row = self.connection.link(
+                app_record,
+                kind=entry.get("type") or entry.get("kind"),
+                qb_id=entry["list_id"],
+                edit_sequence=entry.get("edit_sequence"),
+                name=entry.get("full_name"),
             )
+            if row is not None:  # None while links are held (the old company file's run)
+                linked.append(row)
         return linked
 
-    def answered(self, token, taken=False):
-        # type: (Optional[str], bool) -> None
+    def answered(self, token, taken=False, cancelling=False):
+        # type: (Optional[str], bool, bool) -> None
         """After your user's choice is in: the question is forgotten, unless the run has asked
-        another since (its token is the question's own). taken: QuBe Sync took the answer, so
-        the run is "running" again until its next webhook, which waits on the Web Connector's
-        next poll."""
+        another since (its token is the question's own). taken: the run has moved past the
+        question (QuBe Sync took this answer, or said it was answered or asked again), so it's
+        "running" again until its next webhook, which waits on the Web Connector's next poll.
+        cancelling: the answer was its cancel, so it's "cancelling" (the kit's own state) until
+        then."""
         store = self.run._kit_store
         with store.locked(self.run) as run:
             self.run = run
@@ -407,7 +551,7 @@ class Operation(object):
                 run.question = None
                 run.links = None
                 if taken:
-                    run.state = "running"
+                    run.state = "cancelling" if cancelling else "running"
                 store.save(run)
 
     def without_nils(self, value):
@@ -449,10 +593,29 @@ class Operation(object):
             )
             return
 
+        if event.type not in ("notification", "workflow_run"):
+            return
+
+        connection = self.connection
+        self._connection = connection  # the handlers' connection is the one holding links
+        if connection.before_company_file_change(run):
+            log.warning(
+                "QuBe Sync: %s run %s was started before its connection's company file changed: %s keeps no links "
+                "and no sync mark",
+                type(self).__name__,
+                run.id,
+                event.event,
+            )
+            with connection.holding_links("run %s is the old company file's" % run.id):
+                self._apply_event(event, old_file=True)
+        else:
+            self._apply_event(event, old_file=False)
+
+    def _apply_event(self, event, old_file):
+        # type: (Any, bool) -> None
+        run = self.run
         if event.type == "notification":
             self._take_once(event.dedupe_key, lambda: self.notification(event))  # its delivery_id
-            return
-        if event.type != "workflow_run":
             return
         # Applied already, or older than what was.
         if not event.newer_than(run.revision):
@@ -462,8 +625,11 @@ class Operation(object):
         # whatever the handler does: state, outcome, and a failure's error or a cancel's reason.
         run.state = event.run_state or self._run_state_for(event)
         run.outcome = event.outcome
+        if isinstance(event.get("headline"), str):
+            run.headline = event.get("headline")
         if self._ended(event):
             run.ended_at = run.ended_at or run._kit_store.now()
+            run.cancel_url = None  # links.cancel works only until the run ends
             if event.event == FAILED:
                 run.error = event.get("error")  # the raw value, stored as JSON
             if event.event == CANCELLED:
@@ -472,7 +638,8 @@ class Operation(object):
         if event.event == AWAITING_INPUT:
             self.question(event)
         elif event.event == COMPLETED:
-            advance_sync_mark(run.connection, type(self).workflow, run.created_at)
+            if not old_file:
+                advance_sync_mark(self.connection, type(self).workflow, run.created_at)
             self.ended(event)
         elif self._stopped(event):
             self.failed(event)

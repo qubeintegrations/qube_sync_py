@@ -58,7 +58,7 @@ UI_PIECES = (
     "question message details choice choice_detail choice_description field label input select checkbox "
     "button button_secondary search search_results search_result status summary detail error "
     "rows row row_header segmented segment row_fields use_for_all stall "
-    "picks pick pick_detail pick_action reason button_ghost choice_footer choice_divider"
+    "picks pick pick_detail pick_action reason button_ghost choice_footer choice_divider choice_actions"
 ).split()
 
 CONNECTION_TYPES = ("realtime", "standard")
@@ -87,6 +87,7 @@ class Settings(object):
         self._values = {}  # type: Dict[str, Any]
         self._lock = threading.Lock()
         self._client = None  # type: Any
+        self._quick_client = None  # type: Any
         self._dedupe = None  # type: Any
 
     def update(self, **values):
@@ -113,12 +114,14 @@ class Settings(object):
                     self._values[name] = value
             if {"api_key", "base_url", "client"} & set(values):
                 self._client = None
+                self._quick_client = None
 
     def clear(self):
         # type: () -> None
         with self._lock:
             self._values = {}
             self._client = None
+            self._quick_client = None
             self._dedupe = None
 
     def is_set(self, name):
@@ -190,7 +193,11 @@ class Settings(object):
         """The operation class for a slug, or None when none of your operations has it. A
         class named by its dotted path is imported here, at first use. A fixed list, so a
         class is never looked up from anything a request says. Raises NotConfigured when
-        operations isn't set."""
+        operations isn't set. The kit's own link checks (LinkCheck) need no entry."""
+        if isinstance(slug, str) and slug.startswith("qubesync.check_links:"):
+            from ._link_check import LinkCheck
+
+            return LinkCheck.for_slug(slug)
         operations = self.operations
         value = operations.get(slug) if isinstance(slug, str) else None
         if value is None:
@@ -306,7 +313,8 @@ def _messages(value):
 
     flat = flatten_messages(value)
     for key, text in flat.items():
-        if key not in MESSAGES:
+        # A plural key (question.use_for_all) takes a plain string too.
+        if key not in MESSAGES and key + ".other" not in MESSAGES:
             raise ValueError(
                 "qubesync.kit: messages has no key %r: it takes %s, in %s" % (key, ", ".join(sorted(MESSAGES)), CONFIG_FILE)
             )

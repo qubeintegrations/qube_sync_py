@@ -23,6 +23,8 @@ The routes, relative to where they're included (each named, for request.url_for)
 
     POST /quickbooks/connections                   qubesync_connections
     POST /quickbooks/connections/{id}/onboarding   qubesync_connection_onboarding
+    POST /quickbooks/connections/{id}/company_file qubesync_connection_company_file
+    POST /quickbooks/connections/{id}/links/{link_id}/confirm|reject  qubesync_connection_confirm_link, ..._reject_link
     DELETE /quickbooks/connections/{id}            qubesync_connection (disconnect)
     POST /quickbooks/connections/{id}/disconnect   qubesync_connection_disconnect (a form's)
     POST /webhooks/qube/runs/{id}                  qubesync_run_webhook (no sign-in)
@@ -49,7 +51,12 @@ try:
 except ImportError as error:  # pragma: no cover
     raise ImportError('qubesync.fastapi needs FastAPI: pip install "qubesync[fastapi]"') from error
 
+import hashlib
+import hmac
+import json
 import os
+import threading
+import time
 from collections import namedtuple
 from typing import Any, Dict, Optional, Sequence
 from urllib.parse import quote, unquote, urlparse
@@ -74,6 +81,8 @@ __all__ = [
     "question_html",
     "run_status_html",
     "error_html",
+    "manage_connection_html",
+    "review_links_html",
     "assets_html",
     "add_templates",
     "take_error",
@@ -98,7 +107,11 @@ def _response(reply, request=None):
     # type: (kit.Reply, Optional[Request]) -> Response
     if reply.location is not None:
         redirect = RedirectResponse(reply.location, status_code=reply.status)
-        if reply.error is not None:
+        if request is not None and request.cookies.get(kit.REFUSAL_KEY):
+            redirect.delete_cookie(kit.REFUSAL_KEY, path="/")  # read by the page this came from
+        if reply.refusal is not None:
+            _keep_refusal(request, redirect, reply.refusal)  # its question shows it, with what was typed
+        elif reply.error is not None:
             _keep_error(request, redirect, reply.error)
         return redirect
     if reply.json is not None:
@@ -139,6 +152,90 @@ def _keep_error(request, response, message):
         request.session[kit.ERROR_KEY] = message
         return
     response.set_cookie(kit.ERROR_KEY, quote(message), max_age=ERROR_COOKIE_SECONDS, path="/", samesite="lax")
+
+
+# A cookie holds about 4 KB: a refusal too large for one keeps its message without the values.
+REFUSAL_COOKIE_BYTES = 3800
+
+
+def _refusal_key():
+    # type: () -> Optional[bytes]
+    # The key a refusal cookie is signed with: the webhook secret (the newest, while one rotates).
+    secret = kit.settings().get("webhook_secret")
+    if isinstance(secret, (list, tuple)):
+        secret = secret[0] if secret else None
+    return secret.encode("utf-8") if isinstance(secret, str) and secret else None
+
+
+def _sign(text, key):
+    # type: (str, bytes) -> str
+    return hmac.new(key, text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _keep_refusal(request, response, refusal):
+    # type: (Optional[Request], Response, Dict[str, Any]) -> None
+    if _has_session(request):
+        request.session[kit.REFUSAL_KEY] = refusal
+        return
+    key = _refusal_key()
+    if key is None:
+        _keep_error(request, response, refusal["message"])
+        return
+    # Without sessions: a cookie of its own, signed and HttpOnly, gone in a minute or on the next
+    # of the kit's routes.
+    body = json.dumps(refusal, separators=(",", ":"))
+    if len(quote(body)) > REFUSAL_COOKIE_BYTES:
+        body = json.dumps(dict(refusal, values={}), separators=(",", ":"))
+    response.set_cookie(
+        kit.REFUSAL_KEY,
+        quote("%s.%s" % (_sign(body, key), body)),
+        max_age=ERROR_COOKIE_SECONDS,
+        path="/",
+        samesite="lax",
+        httponly=True,
+    )
+
+
+# The refusal cookies a page has shown, by signature: an HttpOnly cookie can't be cleared from the
+# page, so this process won't show one twice (another worker may, until it expires or the next of
+# the kit's routes deletes it).
+_SHOWN_REFUSALS = {}  # type: Dict[str, float]
+_SHOWN_LOCK = threading.Lock()
+
+
+def _cookie_refusal(request):
+    # type: (Request) -> Optional[Dict[str, Any]]
+    # The refusal cookie's, when its signature checks out and no page here has shown it.
+    text = request.cookies.get(kit.REFUSAL_KEY)
+    key = _refusal_key()
+    if not text or key is None:
+        return None
+    signature, _, body = unquote(text).partition(".")
+    if not hmac.compare_digest(signature, _sign(body, key)):
+        return None
+    with _SHOWN_LOCK:
+        if signature in _SHOWN_REFUSALS:
+            return None
+    try:
+        kept = json.loads(body)
+    except ValueError:
+        return None
+    refusal = kit.kept_refusal(kept)
+    if refusal is not None:
+        request.state.qubesync_refusal_signature = signature
+    return refusal
+
+
+def _shown_refusal(request):
+    # type: (Request) -> None
+    signature = getattr(request.state, "qubesync_refusal_signature", None)
+    if not signature:
+        return
+    now = time.time()
+    with _SHOWN_LOCK:
+        for old in [k for k, at in _SHOWN_REFUSALS.items() if now - at > ERROR_COOKIE_SECONDS * 2]:
+            del _SHOWN_REFUSALS[old]
+        _SHOWN_REFUSALS[signature] = now
 
 
 def redirect_back(request, error=None):
@@ -256,6 +353,18 @@ def routers():
     def onboarding(id: str, request: Request) -> Response:
         return _response(_unit(kit.onboarding, request, id))
 
+    @connections.post("/quickbooks/connections/{id}/company_file", name="qubesync_connection_company_file")
+    def company_file(id: str, request: Request) -> Response:
+        return _response(_unit(kit.company_file, request, id))
+
+    @connections.post("/quickbooks/connections/{id}/links/{link_id}/confirm", name="qubesync_connection_confirm_link")
+    def confirm_link(id: str, link_id: str, request: Request) -> Response:
+        return _response(_unit(kit.confirm_link, request, id, link_id, request.headers.get("referer"), _host(request)), request)
+
+    @connections.post("/quickbooks/connections/{id}/links/{link_id}/reject", name="qubesync_connection_reject_link")
+    def reject_link(id: str, link_id: str, request: Request) -> Response:
+        return _response(_unit(kit.reject_link, request, id, link_id, request.headers.get("referer"), _host(request)), request)
+
     @connections.delete("/quickbooks/connections/{id}", name="qubesync_connection")
     def disconnect(id: str, request: Request) -> Response:
         return _response(_unit(kit.disconnect, request, id, request.headers.get("referer"), _host(request)), request)
@@ -366,9 +475,13 @@ def question_context(request, record, operation):
     latest run of operation (a slug), if it's asking, where it's answered, and the message a
     route left (take_error)."""
     shown = take_error(request)
-    values = kit.question_context(
-        record, operation, lambda run: _path(request, "qubesync_question", run), error=shown["error"]
-    )
+    action_for = lambda run: _path(request, "qubesync_question", run)  # noqa: E731
+    if _has_session(request):
+        values = kit.question_context_kept(record, operation, action_for, error=shown["error"], session=request.session)
+    else:
+        values = kit.question_context(record, operation, action_for, error=shown["error"], refusal=_cookie_refusal(request))
+        if values["question"] is not None and values["question"].refused_choice is not None:
+            _shown_refusal(request)
     values["clear_cookie"] = shown.get("clear_cookie")
     return values
 
@@ -396,7 +509,8 @@ def add_templates(templates):
     """Lets a Jinja2Templates (or a jinja2 Environment) find qubesync/question.html and
     qubesync/run_status.html, after its own directories, so yours come first, and registers
     qube_question(request, record, operation), qube_run_status(request, record, operation),
-    qube_sync_status(record, operation), qube_error(request) and qube_assets(request,
+    qube_sync_status(record, operation), qube_error(request), qube_manage_connection(request,
+    connection) and qube_assets(request,
     stylesheet=False) as its globals (with qube_classes and qube_t, which the pieces call). The
     storyboard renders with the templates it was last given."""
     from jinja2 import ChoiceLoader, FileSystemLoader
@@ -417,6 +531,12 @@ def add_templates(templates):
         ),
         qube_sync_status=sync_status,
         qube_error=lambda request, **context: error_html(request, templates=env, **context),
+        qube_manage_connection=lambda request, connection, **context: manage_connection_html(
+            request, connection, templates=env, **context
+        ),
+        qube_review_links=lambda request, connection, label=None, **context: review_links_html(
+            request, connection, label=label, templates=env, **context
+        ),
     )
     return templates
 
@@ -456,6 +576,36 @@ def run_status_html(request, record, operation, connection=None, templates=None,
     """qubesync/run_status.html rendered for record. context adds to it (csrf_token)."""
     values = dict(run_status_context(request, record, operation, connection), request=request, **context)
     return _render(templates, "qubesync/run_status.html", values)
+
+
+def manage_connection_html(request, connection, templates=None, **context):
+    # type: (Request, Any, Any, **Any) -> Markup
+    """qubesync/manage_connection.html: a set-up connection's "Set up QuickBooks again" and,
+    unless it's simulated, "Use a different company file"."""
+    manage = kit.ManageConnectionView(
+        connection,
+        lambda c: _path(request, "qubesync_connection_onboarding", c),
+        lambda c: _path(request, "qubesync_connection_company_file", c),
+    )
+    return _render(templates, "qubesync/manage_connection.html", dict(manage=manage, request=request, **context))
+
+
+def review_links_html(request, connection, label=None, templates=None, **context):
+    # type: (Request, Any, Any, Any, **Any) -> Markup
+    """qubesync/review_links.html: a connection's links under review, each with "Same record" and
+    "Not the same", or nothing when none is. label(record) gives a record's words."""
+
+    def path(name, c, link):
+        # type: (str, Any, Any) -> str
+        return urlparse(str(request.url_for(name, id=str(c.id), link_id=str(link.id)))).path
+
+    review = kit.ReviewLinksView(
+        connection,
+        lambda c, link: path("qubesync_connection_confirm_link", c, link),
+        lambda c, link: path("qubesync_connection_reject_link", c, link),
+        label=label,
+    )
+    return _render(templates, "qubesync/review_links.html", dict(review=review, request=request, **context))
 
 
 def error_html(request, templates=None, **context):

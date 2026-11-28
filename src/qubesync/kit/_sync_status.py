@@ -5,7 +5,7 @@ The README's "Sync status" says how run and link are weighed; nothing is stored 
 from typing import Any, Optional
 
 from ._messages import t
-from ._store import QUICKBOOKS_RECORD, RUN, current_store
+from ._store import CURRENT_LINK, QUICKBOOKS_RECORD, RUN, current_store
 
 __all__ = ["SyncStatus", "STATUSES"]
 
@@ -32,7 +32,13 @@ class SyncStatus(object):
         type_name, id = store.key_for(record)
         mine = {"connection_id": connection.id, "record_type": type_name, "record_id": id}
         run = store.first(RUN, order=["-created_at", "-id"], operation=str(operation), **mine)
-        link = store.first(QUICKBOOKS_RECORD, order=["-updated_at", "-id"], **mine)
+        link = store.first(QUICKBOOKS_RECORD, order=["-updated_at", "-id"], **dict(CURRENT_LINK, **mine))
+        # A run from before the connection switched company file was the old file's.
+        if run is not None and _before_file_change(store, run, connection):
+            if not run.ended():
+                return cls("sending", run, link)  # being settled with QuBe Sync: on its way, not unsent
+            if not (run.state == "completed" and link is not None):
+                run = None  # it counts once it completed and the record's link checked out here
         return cls(_status_of(store, run, link), run, link)
 
     @classmethod
@@ -88,8 +94,16 @@ class SyncStatus(object):
         return "<SyncStatus %s qb_id=%r>" % (self.status, self.qb_id)
 
 
+def _before_file_change(store, run, connection):
+    # type: (Any, Any, Any) -> bool
+    changed_at = store.utc(getattr(connection, "company_file_changed_at", None))
+    return changed_at is not None and store.utc(run.created_at) < changed_at
+
+
 def _status_of(store, run, link):
     # type: (Any, Any, Any) -> str
+    if run is not None and run.realtime_required():
+        return "failed"
     if run is not None and not run.ended():
         return "needs_answer" if run.state == "awaiting_input" else "sending"
     if _stopped_since_link(store, run, link):

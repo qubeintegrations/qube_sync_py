@@ -10,7 +10,7 @@ generated: re-running writes the same bytes, and --check also fails on a file th
 wouldn't write.
 
 It writes:
-- __init__.py: the index (operation id -> method, path, params_in, paged, entity), DIGEST (the
+- __init__.py: the index (operation id -> method, path, params_in, paged, entity, id_param), DIGEST (the
   manifest's sha256, as a workflow types document's operations_digest names it), and a module
   __getattr__ that imports an entity's module on first use.
 - _accessors.py: OperationsMixin, the Client's entity properties (client.customer...), which
@@ -434,12 +434,14 @@ class Renderer:
             "",
             "``OPERATIONS`` maps an operation id (``customer.create``) to its HTTP method, its path after",
             "the connection, where its params go (``body`` or ``query``), whether QuickBooks pages its",
-            "answers, and its entity. Each entity's module (``qubesync.operations.customer``) is",
-            "imported only when first used.",
+            "answers, its entity, and ``id_param``: the id list a query looks records up by",
+            "(``\"list_id\"`` or ``\"txn_id\"``), None for a query with neither and for every other",
+            "action. Each entity's module (``qubesync.operations.customer``) is imported only when",
+            "first used.",
             '"""',
             "",
             "import importlib",
-            "from typing import Any, Dict, NamedTuple, Tuple",
+            "from typing import Any, Dict, NamedTuple, Optional, Tuple",
             "",
             "# The digest of the operations.json these were generated from. A workflow types document",
             "# names the one its ``$operation`` ids refer to (``operations_digest``).",
@@ -452,6 +454,7 @@ class Renderer:
             "    params_in: str",
             "    paged: bool",
             "    entity: str",
+            "    id_param: Optional[str] = None",
             "",
             "",
             "OPERATIONS = {",
@@ -460,7 +463,7 @@ class Renderer:
             if not op["path"].startswith(PATH_PREFIX):
                 raise SystemExit("unexpected path %s" % op["path"])
             lines.append(
-                "    %s: Operation(%s, %s, %s, %s, %s),"
+                "    %s: Operation(%s, %s, %s, %s, %s, %s),"
                 % (
                     json.dumps(op["id"]),
                     json.dumps(op["method"]),
@@ -468,6 +471,7 @@ class Renderer:
                     json.dumps(op["params_in"]),
                     "True" if op["paged"] else "False",
                     json.dumps(op["entity"]),
+                    json.dumps(id_param(op)) if id_param(op) else "None",
                 )
             )
         lines.append("}  # type: Dict[str, Operation]")
@@ -577,6 +581,17 @@ class Renderer:
                 "        return self._operations_entity(%s, %s)  # type: ignore[no-any-return]" % (json.dumps(name), json.dumps(cls)),
             ]
         return "\n".join(lines) + "\n"
+
+
+def id_param(op):
+    """The id list a query takes ("list_id" or "txn_id"), else None, and None for any other action."""
+    if op.get("action") != "query":
+        return None
+    props = (op.get("params") or {}).get("properties") or {}
+    for name in ("list_id", "txn_id"):
+        if (props.get(name) or {}).get("type") == "array":
+            return name
+    return None
 
 
 def digest(data):

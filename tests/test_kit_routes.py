@@ -76,7 +76,7 @@ def page(http, invoice, account):
 
 def shown_errors(http, invoice, account):
     """The messages the invoice page shows (the error a route left goes once)."""
-    return [html.unescape(text) for text in re.findall(r'<p class="qube-error" role="alert">([^<]*)</p>', page(http, invoice, account))]
+    return [html.unescape(text) for text in re.findall(r'<p class="qube-error" role="alert"(?: id="[^"]*")?>([^<]*)</p>', page(http, invoice, account))]
 
 
 # -- Onboarding ------------------------------------------------------------------------------
@@ -244,6 +244,171 @@ class TestOnboarding:
         assert client.calls == []
 
 
+class TestConnectType:
+    def test_takes_type_standard_and_sends_back_only_a_never_connected_one_of_that_type(self, http, world, account, client):
+        world.connection(account, qube_id="conn-q-rt", status="pending")
+
+        http.post("/quickbooks/connections", {"type": "standard"}, account=account)
+
+        made = world.all(world.Connection)[-1]
+        assert client.called("create_connection")[0][2]["type"] == "standard"
+        assert made.connection_type == "standard"
+        assert world.count(world.Connection) == 2
+
+        http.post("/quickbooks/connections", {"type": "standard"}, account=account)
+        assert world.count(world.Connection) == 2
+
+    def test_reuses_a_pending_row_from_before_the_type_column_that_quickbooks_sync_says_is_standard(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        old = world.connection(account, qube_id="conn-q-old", status="pending")  # the column's default
+        client.returns["get_connection"] = {"id": "conn-q-old", "type": "standard"}
+
+        response = http.post("/quickbooks/connections", account=account)
+
+        assert [c[1] for c in client.called("get_connection")] == [("conn-q-old",)]
+        assert client.called("create_connection") == []
+        assert response.location == ONBOARDING
+        old = world.reload(old)
+        assert (old.connection_type, old.revision) == ("standard", 0)  # asked once: not again
+        assert world.count(world.Connection) == 1
+
+    def test_doesnt_ask_about_a_typed_row_and_makes_a_new_one_if_quickbooks_sync_cant_say(self, http, world, account, client, caplog):
+        kit.configure(connection_type="standard")
+        world.connection(account, qube_id="conn-q-typed", status="setup_cancelled")
+        world.update(world.all(world.Connection)[-1], revision=3)
+        world.connection(account, qube_id="conn-q-old", status="pending")
+        client.raises["get_connection"] = timeout()
+        client.returns["create_connection"] = {"id": "conn-q-new", "links": {"onboarding": ONBOARDING}}
+
+        response = http.post("/quickbooks/connections", account=account)
+
+        assert [c[1] for c in client.called("get_connection")] == [("conn-q-old",)]
+        assert response.location == ONBOARDING
+        assert [c.connection_type for c in world.all(world.Connection) if c.qube_id == "conn-q-new"] == ["standard"]
+        assert "couldn't read connection" in caplog.text
+
+    def test_asks_about_a_row_once(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        world.connection(account, qube_id="conn-q-old", status="pending")  # QuBe Sync says realtime
+        made_ids = iter(["conn-q-new", "conn-q-newer"])
+        client.returns["create_connection"] = lambda **kwargs: {"id": next(made_ids), "links": {"onboarding": ONBOARDING}}
+
+        http.post("/quickbooks/connections", account=account)
+        made = [c for c in world.all(world.Connection) if c.qube_id == "conn-q-new"][0]
+        world.update(made, status="connected")  # so the next Connect looks again
+        assert [c.revision for c in world.all(world.Connection) if c.qube_id == "conn-q-old"] == [0]
+        http.post("/quickbooks/connections", account=account)
+
+        assert [c[1] for c in client.called("get_connection")] == [("conn-q-old",)]  # not asked again
+        assert len(client.called("create_connection")) == 2
+
+    def test_stops_at_the_first_lookup_that_gets_no_answer(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        world.ago(world.connection(account, qube_id="conn-q-a", status="pending"), 60)
+        world.connection(account, qube_id="conn-q-b", status="pending")
+        client.raises["get_connection"] = timeout()
+        client.returns["create_connection"] = {"id": "conn-q-new", "links": {"onboarding": ONBOARDING}}
+
+        http.post("/quickbooks/connections", account=account)
+
+        assert len(client.called("get_connection")) == 1
+        assert len(client.called("create_connection")) == 1
+
+    def test_moves_to_the_next_row_after_an_api_error(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        world.ago(world.connection(account, qube_id="conn-q-a", status="pending"), 60)
+        world.connection(account, qube_id="conn-q-b", status="pending")
+        answers = {"conn-q-b": api_error(404, {"code": "not_found"}), "conn-q-a": {"id": "conn-q-a", "type": "standard"}}
+
+        def get_connection(id):
+            answer = answers[id]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        client.returns["get_connection"] = get_connection
+        http.post("/quickbooks/connections", account=account)
+
+        assert [c[1][0] for c in client.called("get_connection")] == ["conn-q-b", "conn-q-a"]
+        assert client.called("create_connection") == []
+        assert [c.qube_id for c in world.all(world.Connection) if c.connection_type == "standard"] == ["conn-q-a"]
+
+    def test_asks_about_three_rows_at_most_and_never_a_simulated_one(self, http, world, account, client):
+        kit.configure(connection_type="standard")
+        for n in range(4):
+            world.ago(world.connection(account, qube_id="conn-q-%d" % n, status="pending"), 60 - n)
+        world.update(world.connection(account, qube_id="conn-q-sim", status="pending"), connection_type="simulated")
+        client.returns["create_connection"] = {"id": "conn-q-new", "links": {"onboarding": ONBOARDING}}
+
+        http.post("/quickbooks/connections", account=account)
+
+        asked = [c[1][0] for c in client.called("get_connection")]
+        assert len(asked) == 3 and "conn-q-sim" not in asked
+
+    def test_answers_422_for_another_type(self, http, world, account, client):
+        response = http.post("/quickbooks/connections", {"type": "simulated"}, account=account)
+
+        assert response.status == 422
+        assert world.count(world.Connection) == 0
+
+
+class TestCompanyFile:
+    COMPANY_FILE = "https://qubesync.com/connections/c001/company-file?t=abc"
+
+    @pytest.fixture
+    def connection(self, world, account):
+        return world.connection(account)
+
+    def test_renews_its_links_and_sends_them_to_switch_the_company_file(self, http, account, connection, client):
+        client.returns["regenerate_onboarding"] = {"id": QUBE_ID, "links": {"onboarding": ONBOARDING, "company_file": self.COMPANY_FILE}}
+
+        response = http.post("/quickbooks/connections/%s/company_file" % connection.id, account=account)
+
+        assert client.called("update_connection") == [("update_connection", (QUBE_ID,), {"webhook_url": connection.webhook_url})]
+        assert (response.status, response.location) == (303, self.COMPANY_FILE)
+
+    def test_falls_back_to_the_onboarding_link_when_quickbooks_sync_gives_no_company_file_link(self, http, account, connection, client):
+        response = http.post("/quickbooks/connections/%s/company_file" % connection.id, account=account)
+
+        assert (response.status, response.location) == (303, ONBOARDING)
+
+    def test_answers_404_for_a_simulated_one_one_quickbooks_sync_never_made_and_another_accounts(self, http, world, account, connection, client):
+        simulated = world.update(world.connection(account, qube_id="conn-q-sim"), connection_type="simulated")
+        unmade = world.connection(account, qube_id=None, status="pending")
+
+        for row, who in ((simulated, account), (unmade, account), (connection, world.account("Someone else"))):
+            assert http.post("/quickbooks/connections/%s/company_file" % row.id, account=who).status == 404
+        assert client.calls == []
+
+    def test_is_behind_the_apps_sign_in(self, http, connection, client):
+        signed_out(http, http.post("/quickbooks/connections/%s/company_file" % connection.id))
+        assert client.calls == []
+
+    def test_a_set_up_connections_page_offers_set_up_again_and_another_company_file(self, http, world, account, connection):
+        shown = http.get("/connections/%s" % connection.id, account=account).text
+        assert 'action="/quickbooks/connections/%s/onboarding"' % connection.id in shown
+        assert 'action="/quickbooks/connections/%s/company_file"' % connection.id in shown
+        assert "Use a different company file" in shown and "Set up QuickBooks again" in shown
+
+        world.update(connection, connection_type="simulated")
+        shown = http.get("/connections/%s" % connection.id, account=account).text
+        assert "Set up QuickBooks again" in shown and "company_file" not in shown
+
+        world.update(connection, status="stalled", connection_type="realtime")
+        assert "company_file" in http.get("/connections/%s" % connection.id, account=account).text
+
+        # Before it's set up (pending after a company file change, or cancelled): only Set up again.
+        for status in ("pending", "setup_cancelled"):
+            world.update(connection, status=status)
+            text = http.get("/connections/%s" % connection.id, account=account).text
+            assert 'action="/quickbooks/connections/%s/onboarding"' % connection.id in text, status
+            assert "company_file" not in text, status
+
+    def test_shows_nothing_for_a_connection_quickbooks_sync_never_made(self, http, world, account):
+        lost = world.connection(account, qube_id=None, status="pending")
+        assert "qube-manage-connection" not in http.get("/connections/%s" % lost.id, account=account).text
+
+
 class TestDisconnect:
     @pytest.fixture
     def connection(self, world, account):
@@ -271,6 +436,25 @@ class TestDisconnect:
         assert world.count(world.Connection, id=connection.id) == 0
         assert world.count(world.Run, id=run.id) == 0
         assert ConnectionEvents.calls == [("disconnected", connection.id, True)]
+
+    def test_isnt_held_up_by_the_kits_own_link_check(self, http, world, account, connection, client):
+        world.create(world.QueuedRequest, connection_id=connection.id, operation="qubesync.check_links:customer",
+                     record=connection, reference="check-1-x", state="queued", qube_id="q-1", pages_answered=0)
+
+        response = self.disconnect(http, connection, account)
+
+        assert response.status == 303
+        assert len(client.called("delete_connection")) == 1
+        assert world.count(world.Connection, id=connection.id) == 0
+        assert world.count(world.QueuedRequest) == 0
+
+    def test_disconnects_one_whose_only_run_waits_for_an_upgrade_to_realtime(self, http, world, account, connection, client):
+        world.run(world.invoice(account), connection, state="realtime_required")
+
+        response = self.disconnect(http, connection, account)
+
+        assert response.status == 303
+        assert world.count(world.Connection, id=connection.id) == 0
 
     def test_counts_a_connection_already_gone_at_quickbooks_sync_as_gone(self, http, world, account, connection, client):
         client.raises["delete_connection"] = api_error(404, {"code": "not_found"})
@@ -586,14 +770,40 @@ class TestAnswer:
 
         assert world.reload(run).state == "running"
 
-    def test_leaves_the_state_alone_when_quickbooks_sync_says_it_changed(self, http, world, account, invoice, run, client):
+    def test_reads_as_running_when_quickbooks_sync_says_it_moved_on(self, http, world, account, invoice, run, client):
         run = world.update(run, state="awaiting_input")
         client.raises["answer"] = api_error(409, {"code": "prompt_changed"})
 
         self.answer(http, run, {"choice": "use:1"}, account, invoice)
 
         run = world.reload(run)
-        assert (run.state, run.question) == ("awaiting_input", None)
+        assert (run.state, run.question) == ("running", None)
+
+    def test_reads_as_running_after_a_400_not_awaiting_input(self, http, world, account, invoice, run, client):
+        run = world.update(run, state="awaiting_input")
+        client.raises["answer"] = api_error(400, {"code": "not_awaiting_input"})
+
+        self.answer(http, run, {"choice": "use:1"}, account, invoice)
+
+        run = world.reload(run)
+        assert (run.state, run.question) == ("running", None)
+
+    def test_takes_a_choice_with_the_id_cancel_as_a_cancel_without_roles(self, http, world, account, invoice, run, client):
+        question = dict(QUESTION, choices=QUESTION["choices"] + [{"id": "cancel", "label": "Cancel", "fields": []}])
+        run = world.update(run, state="awaiting_input", question=question)
+
+        self.answer(http, run, {"choice": "cancel"}, account, invoice)
+
+        assert world.reload(run).state == "cancelling"
+
+    def test_reads_cancelling_after_a_cancel_until_the_next_event(self, http, world, account, invoice, run, client):
+        question = dict(QUESTION, choices=QUESTION["choices"] + [{"id": "stop", "label": "Cancel", "role": "cancel", "fields": []}])
+        run = world.update(run, state="awaiting_input", question=question)
+
+        self.answer(http, run, {"choice": "stop"}, account, invoice)
+
+        run = world.reload(run)
+        assert (run.state, run.summary_text) == ("cancelling", "Cancelling…")
 
     def test_sends_an_unticked_checkbox_as_false_and_a_number_it_cant_read_as_typed(self, http, account, invoice, run, client):
         self.answer(http, run, {"choice": "add", "data[count]": "three"}, account, invoice)
@@ -616,7 +826,7 @@ class TestAnswer:
 
         assert response.status == 303
         assert world.reload(run).question is None
-        assert shown_errors(http, invoice, account) == ["This question changed after the page loaded, so your answer wasn't sent. The page now shows the latest."]
+        assert shown_errors(http, invoice, account) == [kit.t("errors.question_moved_on")]
 
     def test_keeps_the_question_and_goes_back_saying_why_for_a_422(self, http, world, account, invoice, run, client):
         client.raises["answer"] = api_error(422, {"detail": "count must be a whole number"})
@@ -743,6 +953,12 @@ class TestSearch:
             assert (response.status, response.json()) == (200, [])
         assert client.called("search") == []
 
+    def test_browses_the_lists_first_records_for_an_empty_q(self, http, account, run, client):
+        response = self.search(http, run, "", account)
+
+        assert response.status == 200
+        assert client.called("search") == [("search", (SEARCH,), {"field": "list_id", "q": "", "row": None})]
+
     def test_answers_409_when_the_question_has_no_search_link(self, http, world, account, run):
         run = world.update(run, links={"decisions": DECISIONS})
 
@@ -815,6 +1031,34 @@ class TestRetryStart:
         client.raises["start_run"] = api_error(422, {"detail": "bad"})
         assert self.retry(http, run, account, invoice).status == 303
         assert world.reload(run).state == "failed"
+
+    def test_sends_a_start_refused_as_realtime_required_again_once_upgraded(self, http, world, account, invoice, run, client):
+        run = world.update(run, state="realtime_required", error={"code": "realtime_required", "detail": "Upgrade it."})
+        client.returns["start_run"] = {"id": "run-q-1", "state": "running"}
+
+        assert self.retry(http, run, account, invoice).status == 303
+
+        assert client.called("start_run")[0][2]["reference"] == run.reference
+        run = world.reload(run)
+        assert (run.state, run.error, run.qube_run_id) == ("running", None, "run-q-1")
+
+    def test_sends_nothing_for_a_realtime_required_run_while_still_standard(self, http, world, account, invoice, run, client):
+        run = world.update(run, state="realtime_required")
+        world.update(run.connection, connection_type="standard")
+
+        assert self.retry(http, run, account, invoice).status == 303
+        assert client.called("start_run") == []
+        assert world.reload(run).state == "realtime_required"
+
+    def test_goes_back_while_an_old_files_start_is_still_being_settled(self, http, world, account, invoice, run, client):
+        connection = world.update(run.connection, company_file_changed_at=world.Run._kit_store.now())
+        assert connection.before_company_file_change(world.reload(run))
+
+        response = self.retry(http, run, account, invoice)  # NotReady: logged, not raised
+
+        assert response.status == 303
+        assert client.called("start_run") == []
+        assert world.reload(run).state == "starting"
 
     def test_goes_back_saying_so_for_a_run_that_isnt_starting(self, http, world, account, invoice, run, client):
         run = world.update(run, state="running")
@@ -944,9 +1188,9 @@ class TestQuestionTemplate:
 
         assert shown.count('class="qube-question"') == 1
         assert "An older question" not in shown
-        assert "No record has exactly that name" in shown
+        assert "QuickBooks has no customer named exactly" in shown
         assert set(re.findall(r'<form class="qube-choice" method="post" action="([^"]+)"', shown)) == {action}
-        assert re.findall(r'name="choice" value="([^"]+)"', shown) == ["use:1", "use", "none", "cancel"]
+        assert re.findall(r'name="choice" value="([^"]+)"', shown) == ["use:1", "use", "use", "none", "cancel"]  # the record, its search box's slot, the box, the decline beside them, cancel
         assert 'data-qube-search="%s/search"' % action in shown
         assert 'data-qube-field="list_id"' in shown
         assert 'name="data[list_id]"' in shown
@@ -1138,7 +1382,7 @@ class TestRowsQuestion:
         shown = page(http, invoice, account)
 
         terms = parse(shown).find("select", name="data[terms]")
-        assert [(o["value"], o.words()) for o in terms.find_all("option")] == [("", ""), ("net30", "Net 30")]
+        assert [(o["value"], o.words()) for o in terms.find_all("option")] == [("", "Choose…"), ("net30", "Net 30")]
         assert "<script" not in shown  # the behaviour script is a file the layout includes
 
     def test_answers_with_each_rows_filled_asked_columns_by_row_key(self, http, account, invoice, run, client):
@@ -1183,3 +1427,100 @@ class TestRowsQuestion:
         http.get("/qube/questions/runs/%s/search" % run.id, {"field": "records.list_id", "q": "lone", "row": "r" * 201}, account=account)
 
         assert client.called("search")[0][2]["row"] is None
+
+
+class TestReviewLinks:
+    """qube_rails 0.3.1's spec/requests/review_links_spec.rb."""
+
+    @pytest.fixture
+    def connection(self, world, account):
+        return world.connection(account)
+
+    @pytest.fixture
+    def customer(self, world, account):
+        return world.customer(account, name="Riverbend Electric")
+
+    def under_review(self, world, connection, record, qb_id="80000024-1760999990"):
+        link = connection.link(record, kind="customer", qb_id=qb_id, name="Riverbend Electric")
+        return world.update(link, review_since=world.Run._kit_store.now(), review_name="Riverbend Plumbing")
+
+    def shown(self, http, connection, account):
+        return parse(http.get("/connections/%s" % connection.id, account=account).text).find(id="qube-review-links-%s" % connection.id)
+
+    def settle(self, http, connection, link, how, account):
+        return http.post("/quickbooks/connections/%s/links/%s/%s" % (connection.id, link.id, how), account=account,
+                         headers={"Referer": "/account"})
+
+    def test_lists_each_link_under_review_with_its_record_old_and_new_name_and_two_buttons(self, http, world, account, connection, customer):
+        link = self.under_review(world, connection, customer)
+        row = self.shown(http, connection, account).find(id="qube-review-link-%s" % link.id)
+
+        text = row.find(class_="qube-review-link-text").words()
+        assert "Riverbend Electric" in text and "Riverbend Plumbing" in text and "Customer" in text
+        same, not_same = row.find("form", class_="qube-confirm-link-form"), row.find("form", class_="qube-reject-link-form")
+        assert same["action"] == "/quickbooks/connections/%s/links/%s/confirm" % (connection.id, link.id)
+        assert not_same["action"] == "/quickbooks/connections/%s/links/%s/reject" % (connection.id, link.id)
+        assert (same.find("button").words(), not_same.find("button").words()) == ("Same record", "Not the same")
+
+    def test_renders_nothing_with_no_link_under_review(self, http, world, account, connection, customer):
+        connection.link(customer, kind="customer", qb_id="80000024-1760999990", name="Riverbend Electric")
+        assert self.shown(http, connection, account) is None
+
+    def test_confirms_a_link_current_with_quickbooks_name_and_back_to_the_page(self, http, world, account, connection, customer):
+        link = self.under_review(world, connection, customer)
+
+        response = self.settle(http, connection, link, "confirm", account)
+
+        assert (response.status, response.location) == (303, "/account")
+        link = world.reload(link)
+        assert (link.review_since, link.name, link.missing_since) == (None, "Riverbend Plumbing", None)
+        assert connection.qb_id_for(customer, kind="customer") == "80000024-1760999990"
+
+    def test_rejects_a_link_kept_as_missing(self, http, world, account, connection, customer):
+        link = self.under_review(world, connection, customer)
+
+        response = self.settle(http, connection, link, "reject", account)
+
+        assert response.status == 303
+        link = world.reload(link)
+        assert (link.review_since, link.name) == (None, "Riverbend Electric")
+        assert link.missing_since is not None
+        assert connection.qb_id_for(customer, kind="customer") is None
+
+    def test_goes_back_unchanged_for_a_link_settled_already(self, http, world, account, connection, customer):
+        link = self.under_review(world, connection, customer)
+        assert self.settle(http, connection, link, "confirm", account).status == 303
+
+        response = self.settle(http, connection, link, "reject", account)  # a second click, another tab
+
+        assert response.status == 303
+        link = world.reload(link)
+        assert (link.missing_since, link.review_since, link.name) == (None, None, "Riverbend Plumbing")
+
+    @pytest.mark.parametrize("how", ["confirm", "reject"])
+    def test_goes_back_unchanged_for_a_current_link(self, http, world, account, connection, customer, how):
+        link = connection.link(customer, kind="customer", qb_id="80000031-1", name="Current")
+
+        assert self.settle(http, connection, link, how, account).status == 303
+
+        link = world.reload(link)
+        assert (link.missing_since, link.review_since, link.name, link.current()) == (None, None, "Current", True)
+
+    def test_answers_404_for_another_accounts_connection_or_a_link_on_another_connection(self, http, world, account, connection, customer):
+        other_account = world.account("Other")
+        other = world.connection(other_account, qube_id="conn-q-2")
+        theirs = self.under_review(world, other, world.customer(other_account, name="Theirs"))
+        mine_elsewhere = world.connection(account, qube_id="conn-q-3")
+        elsewhere = self.under_review(world, mine_elsewhere, customer, qb_id="80000030-1760999999")
+
+        for how in ("confirm", "reject"):
+            assert self.settle(http, other, theirs, how, account).status == 404
+            assert self.settle(http, connection, elsewhere, how, account).status == 404
+        assert world.reload(theirs).review_since is not None and world.reload(elsewhere).review_since is not None
+
+    def test_is_behind_the_apps_sign_in_and_post_only(self, http, world, account, connection, customer):
+        link = self.under_review(world, connection, customer)
+
+        signed_out(http, http.post("/quickbooks/connections/%s/links/%s/confirm" % (connection.id, link.id)))
+        assert http.get("/quickbooks/connections/%s/links/%s/confirm" % (connection.id, link.id), account=account).status in (404, 405)
+        assert world.reload(link).review_since is not None

@@ -1,8 +1,9 @@
-{#- A fixed list (field.options, each value and label), with a blank first. -#}
+{#- A fixed list (field.options, each value and label), with "Choose…" (question.choose) first;
+    field.value (a column's default, or what a refused answer had) starts selected. -#}
 {% autoescape true %}
-{% set control %}<select id="{{ field.dom_id }}" name="{{ field.input_name }}" class="{{ qube_classes('select', 'qube-select', 'qube-rows-input' if field.cell else none) }}"{% if field.required %} required{% endif %}{% if field.disabled %} disabled{% endif %}{% if not field.labelled %} aria-label="{{ field.label }}"{% endif %}{% if field.cell %} data-qube-rows-input{% endif %}>
-  <option value=""></option>
-  {% for option in field.options %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}
+{% set control %}<select id="{{ field.dom_id }}" name="{{ field.input_name }}" class="{{ qube_classes('select', 'qube-select', 'qube-rows-input' if field.cell else none) }}"{% if field.required %} required{% endif %}{% if field.disabled %} disabled{% endif %}{% if not field.labelled %} aria-label="{{ field.label }}"{% endif %}{% if field.cell %} data-qube-rows-input{% endif %}{% if field.invalid %} aria-invalid="true" aria-describedby="{{ field.error_id }}"{% endif %}>
+  <option value="">{{ qube_t('question.choose') }}</option>
+  {% for option in field.options %}<option value="{{ option.value }}"{% if field.selected(option) %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
 </select>{% endset %}
 {% include "qubesync/question/field.html" %}
 {% endautoescape %}

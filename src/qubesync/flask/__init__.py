@@ -23,6 +23,8 @@ The routes, relative to url_prefix:
 
     POST /quickbooks/connections                   qubesync_connections.connections
     POST /quickbooks/connections/<id>/onboarding   qubesync_connections.connection_onboarding
+    POST /quickbooks/connections/<id>/company_file qubesync_connections.connection_company_file
+    POST /quickbooks/connections/<id>/links/<link_id>/confirm|reject  qubesync_connections.connection_confirm_link, ..._reject_link
     DELETE /quickbooks/connections/<id>            qubesync_connections.connection (disconnect)
     POST /quickbooks/connections/<id>/disconnect   qubesync_connections.connection_disconnect (a form's)
     POST /webhooks/qube/runs/<id>                  qubesync_webhooks.run_webhook (no sign-in, no CSRF)
@@ -87,8 +89,11 @@ __all__ = [
     "question_html",
     "run_status_html",
     "error_html",
+    "manage_connection_html",
+    "review_links_html",
     "assets_html",
     "take_error",
+    "take_refusal",
     "TEMPLATES",
 ]
 
@@ -104,7 +109,9 @@ Blueprints = namedtuple("Blueprints", ["webhooks", "connections", "questions"])
 
 def _response(reply):
     # type: (kit.Reply) -> Any
-    if reply.error is not None and not _keep_error(reply.error):
+    if reply.refusal is not None and _keep(kit.REFUSAL_KEY, reply.refusal):
+        pass  # its question shows it, with what was typed
+    elif reply.error is not None and not _keep_error(reply.error):
         return _response(reply.fallback)
     if reply.location is not None:
         return redirect(reply.location, code=reply.status)
@@ -118,8 +125,13 @@ def _response(reply):
 def _keep_error(message):
     # type: (str) -> bool
     # In the session, for the templates to show once; a NullSession (no SECRET_KEY) can't.
+    return _keep(kit.ERROR_KEY, message)
+
+
+def _keep(key, value):
+    # type: (str, Any) -> bool
     try:
-        session[kit.ERROR_KEY] = message
+        session[key] = value
     except RuntimeError:
         return False
     return True
@@ -142,6 +154,23 @@ def sync_status(record, operation, connection=None):
     if connection is not None:
         return kit.SyncStatus.of(connection, record, operation)
     return kit.SyncStatus.latest(record, operation)
+
+
+def _session_or_none():
+    # type: () -> Any
+    # A NullSession (no SECRET_KEY) holds nothing; reading it is fine, writing raises.
+    return session if has_request_context() else None
+
+
+def take_refusal():
+    # type: () -> Any
+    """A refused answer a route left in the session, removed: its question shows it once."""
+    if not has_request_context():
+        return None
+    try:
+        return session.pop(kit.REFUSAL_KEY, None)
+    except RuntimeError:
+        return None
 
 
 def take_error():
@@ -230,6 +259,21 @@ def blueprints(sign_in=None, url_prefix=None):
     @guard
     def onboarding(id):
         return _response(kit.onboarding(request, id))
+
+    @connections.route("/quickbooks/connections/<id>/company_file", methods=["POST"], endpoint="connection_company_file")
+    @guard
+    def company_file(id):
+        return _response(kit.company_file(request, id))
+
+    @connections.route("/quickbooks/connections/<id>/links/<link_id>/confirm", methods=["POST"], endpoint="connection_confirm_link")
+    @guard
+    def confirm_link(id, link_id):
+        return _response(kit.confirm_link(request, id, link_id, request.referrer, request.host))
+
+    @connections.route("/quickbooks/connections/<id>/links/<link_id>/reject", methods=["POST"], endpoint="connection_reject_link")
+    @guard
+    def reject_link(id, link_id):
+        return _response(kit.reject_link(request, id, link_id, request.referrer, request.host))
 
     @connections.route("/quickbooks/connections/<id>", methods=["DELETE"], endpoint="connection")
     @guard
@@ -345,7 +389,7 @@ def assets_html(stylesheet=False, csp_nonce=None):
 def init_app(app, sign_in=None, url_prefix=None):
     # type: (Any, Optional[Callable[[Any], Any]], Optional[str]) -> Blueprints
     """Registers the three blueprints on app, and qube_question, qube_run_status,
-    qube_sync_status, qube_error and qube_assets as Jinja globals (with qube_classes and
+    qube_sync_status, qube_error, qube_manage_connection and qube_assets as Jinja globals (with qube_classes and
     qube_t, which the pieces call), and returns the blueprints."""
     bps = blueprints(sign_in=sign_in, url_prefix=url_prefix)
     for bp in bps:
@@ -355,6 +399,8 @@ def init_app(app, sign_in=None, url_prefix=None):
         qube_run_status=run_status_html,
         qube_sync_status=sync_status,
         qube_error=error_html,
+        qube_manage_connection=manage_connection_html,
+        qube_review_links=review_links_html,
         qube_assets=assets_html,
         **_helpers()
     )
@@ -366,8 +412,12 @@ def question_context(record, operation):
     """What qubesync/question.html reads, for the record's page: the open question of record's
     latest run of operation (a slug), if it's asking, where it's answered, and the session's
     message (taken)."""
-    return kit.question_context(
-        record, operation, lambda run: url_for("qubesync_questions.question", id=run.id), error=take_error()
+    return kit.question_context_kept(
+        record,
+        operation,
+        lambda run: url_for("qubesync_questions.question", id=run.id),
+        error=take_error(),
+        session=_session_or_none(),
     )
 
 
@@ -399,6 +449,31 @@ def run_status_html(record, operation, connection=None, **context):
     """qubesync/run_status.html rendered for record."""
     values = dict(_helpers(), **run_status_context(record, operation, connection))
     return Markup(render_template("qubesync/run_status.html", **dict(values, **context)))
+
+
+def manage_connection_html(connection, **context):
+    # type: (Any, **Any) -> Markup
+    """qubesync/manage_connection.html: a set-up connection's "Set up QuickBooks again" and,
+    unless it's simulated, "Use a different company file"."""
+    manage = kit.ManageConnectionView(
+        connection,
+        lambda c: url_for("qubesync_connections.connection_onboarding", id=c.id),
+        lambda c: url_for("qubesync_connections.connection_company_file", id=c.id),
+    )
+    return Markup(render_template("qubesync/manage_connection.html", **dict(_helpers(), manage=manage, **context)))
+
+
+def review_links_html(connection, label=None, **context):
+    # type: (Any, Any, **Any) -> Markup
+    """qubesync/review_links.html: a connection's links under review, each with "Same record" and
+    "Not the same", or nothing when none is. label(record) gives a record's words."""
+    review = kit.ReviewLinksView(
+        connection,
+        lambda c, link: url_for("qubesync_connections.connection_confirm_link", id=c.id, link_id=link.id),
+        lambda c, link: url_for("qubesync_connections.connection_reject_link", id=c.id, link_id=link.id),
+        label=label,
+    )
+    return Markup(render_template("qubesync/review_links.html", **dict(_helpers(), review=review, **context)))
 
 
 def error_html(**context):

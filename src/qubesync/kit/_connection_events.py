@@ -1,8 +1,10 @@
 """ConnectionEvents, the base of your class for a connection's own events."""
 import logging
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional
 
 from ._errors import NotReady
+from ._models import TYPES
+from ._store import QUICKBOOKS_RECORD, SYNC_MARK
 
 log = logging.getLogger("qubesync.kit")
 
@@ -20,6 +22,7 @@ class ConnectionEvents(object):
         connection.setup_cancelled  they chose "Cancel setup" on the setup page
         connection.stalled          requests are stuck; see stall_reason
         connection.resumed          after a stall, they're being taken again
+        connection.company_file_changed  they chose "Use a different company file": set up again
 
     The setup ends on the QuickBooks computer, which usually isn't signed in to your app, so
     nothing comes back to it there: connection.connected, signed by QuBe Sync, is how your app
@@ -32,7 +35,11 @@ class ConnectionEvents(object):
         "connection.setup_cancelled": "setup_cancelled",
         "connection.stalled": "stalled",
         "connection.resumed": "connected",
+        # Set up again, like a new connection, until connection.connected comes.
+        "connection.company_file_changed": "pending",
     }
+
+    COMPANY_FILE_CHANGED = "connection.company_file_changed"
 
     def __init__(self, connection):
         # type: (Any) -> None
@@ -53,7 +60,10 @@ class ConnectionEvents(object):
         - an event whose connection isn't this row's qube_id (a signed body posted to another
           connection's URL) is logged and skipped;
         - any other is applied only when its revision is newer than the last one applied, so a
-          retried connection.stalled that comes after its connection.resumed is skipped.
+          retried connection.stalled that comes after its connection.resumed is skipped;
+        - but a connection.company_file_changed newer than the last one applied
+          (company_file_revision) still forgets the old file when it comes late, leaving status
+          and revision as they are.
 
         It holds the connection row's lock while it does, so two workers never apply its events
         at once, and what your handler writes is saved with the revision or not at all.
@@ -73,6 +83,13 @@ class ConnectionEvents(object):
         with store.locked(self.connection) as connection:
             self.connection = connection
             self._apply(event)
+        # Connected with links from an earlier company file: check them (again, after a retry).
+        if self.connection.connected() and store.exists(
+            QUICKBOOKS_RECORD, connection_id=self.connection.id, stale_since__not=None
+        ):
+            from ._link_check import LinkCheck
+
+            LinkCheck.start(self.connection)
 
     # What your app does with each: until you fill them in, each logs.
 
@@ -105,6 +122,30 @@ class ConnectionEvents(object):
         """Clear what stalled showed, whichever its reason."""
         self.log_event(event)
 
+    def company_file_changed(self, event):
+        # type: (Any) -> None
+        """Its QuickBooks links are stale (unused) until they're checked on connected. Set aside
+        ids you keep yourself, and ask the customer to finish the setup."""
+        self.log_event(event)
+
+    def links_checked(self, kind, found, relinked, review, missing, stale_left):
+        # type: (str, int, List[Any], List[Dict[str, Any]], List[Any], int) -> None
+        """A batch of its stale links of kind was looked up on the new file. relinked: found with
+        the same name (kept); review: found under another name ({"link", "record", "old_name",
+        "new_name"}), unused until you ask the customer and call confirm_link or reject_link;
+        missing: not found, kept unused (review a missing transaction before it's sent again).
+        stale_left: 0 once all are done."""
+        log.info(
+            "QuBe Sync: connection %s: %s links checked on its company file: %d found (%d to review), "
+            "%d missing, %d still to check",
+            self.connection.id,
+            kind,
+            found,
+            len(review),
+            len(missing),
+            stale_left,
+        )
+
     def disconnected(self):
         # type: () -> None
         """The account disconnected it (the disconnect route): delete your rows that point at
@@ -136,22 +177,65 @@ class ConnectionEvents(object):
 
         # Applied already, or older than what was.
         if not event.newer_than(connection.revision):
+            if event.event == self.COMPANY_FILE_CHANGED:
+                self._late_company_file_change(event)
             return
 
         status = self.STATUS.get(event.event)
         if status:
             connection.status = status
             connection.stall_reason = event.stall_reason if event.event == "connection.stalled" else None
+        # An upgrade or downgrade in the dashboard shows here.
+        about = event.connection if isinstance(event.connection, dict) else {}
+        if about.get("type") in TYPES:
+            connection.connection_type = about["type"]
         connection.revision = event.revision
+        if event.event == self.COMPANY_FILE_CHANGED:
+            self._forget_company_file(event)
 
         handler = {
             "connection.connected": self.connected,
             "connection.setup_cancelled": self.setup_cancelled,
             "connection.stalled": self.stalled,
             "connection.resumed": self.resumed,
+            self.COMPANY_FILE_CHANGED: self.company_file_changed,
         }.get(event.event, self.log_event)
         handler(event)
         connection._kit_store.save(connection)
+
+    # A company file change that came after a later event (connection.connected): the links are
+    # still the old file's. Status and revision stay; your company_file_changed handler runs.
+    def _late_company_file_change(self, event):
+        # type: (Any) -> None
+        connection = self.connection
+        if connection.company_file_revision is not None and not event.newer_than(connection.company_file_revision):
+            return
+        log.info(
+            "QuBe Sync: connection %s: %s (revision %s) came late; its links are checked again",
+            connection.id,
+            event.event,
+            event.revision,
+        )
+        self._forget_company_file(event)
+        self.company_file_changed(event)
+        connection._kit_store.save(connection)
+
+    # Every id kept for the connection is the old file's until checked on the new one
+    # (LinkCheck), each sync's since goes, and runs from before now stop counting (SyncStatus).
+    def _forget_company_file(self, event):
+        # type: (Any) -> None
+        connection = self.connection
+        store = connection._kit_store
+        now = store.now()
+        # Missing ones too: a switch back to the file that has them gets them back.
+        store.update_all(
+            QUICKBOOKS_RECORD,
+            {"stale_since": now, "missing_since": None, "review_since": None, "review_name": None},
+            connection_id=connection.id,
+        )
+        store.delete_all(SYNC_MARK, connection_id=connection.id)
+        connection.company_file_changed_at = now
+        connection.company_file_revision = event.revision
 
     # The event is about this connection: its connection_id is the one QuBe Sync made it.
     def _this_connection(self, connection_id):

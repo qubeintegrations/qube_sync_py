@@ -1,12 +1,16 @@
 {#- A rows field (field.rows, a RowsView): a block per record with the fields it asks, posted as
     data[<field>][<row key>][<column>]. A field shows only while its "when" holds. "Set all to:"
-    sets the segmented column on every record, and "Use for all" copies one record's value to
-    the others (the behaviour script). -#}
+    sets the segmented column on every record, and "Use for the other records too" copies one
+    record's value to the others' empty field and says so (the behaviour script). With the script,
+    more than one record shows one at a time: the data-qube-text-step/-back/-next words and the
+    button classes are for its step line and Back / Next. It needs the script: hidden until the
+    script shows it, with a <noscript> line saying so. -#}
 {% autoescape true %}
 {% set rows = field.rows %}
 {% set set_all = rows.set_all %}
-<div class="{{ qube_classes('field', 'qube-field', 'qube-rows-field') }}" data-qube-rows data-qube-text-use-for-all="{{ qube_t('question.use_for_all', count='%{count}') }}">
-  <p class="{{ qube_classes('label', 'qube-rows-label') }}">{{ rows.label }}</p>
+<noscript><p class="{{ qube_classes('error', 'qube-error') }}">{{ qube_t('question.needs_script') }}</p></noscript>
+<div class="{{ qube_classes('field', 'qube-field', 'qube-rows-field') }}" data-qube-rows data-qube-needs-script hidden data-qube-text-use-for-all-one="{{ qube_t('question.use_for_all', count=1) }}" data-qube-text-use-for-all-other="{{ qube_t('question.use_for_all', count='%{count}') }}" data-qube-text-used-for-all-one="{{ qube_t('question.used_for_all', count=1) }}" data-qube-text-used-for-all-other="{{ qube_t('question.used_for_all', count='%{count}') }}" data-qube-text-step="{{ rows.ui_text('step', name='%{name}', position='%{position}', count='%{count}') }}" data-qube-text-back="{{ qube_t('question.back') }}" data-qube-text-next="{{ qube_t('question.next') }}" data-qube-button-class="{{ qube_classes('button', 'qube-choice-button') }}" data-qube-button-secondary-class="{{ qube_classes('button_secondary', 'qube-choice-button') }}">
+  {% if rows.label.strip() %}<p class="{{ qube_classes('label', 'qube-rows-label') }}">{{ rows.label }}</p>{% endif %}
   {% if set_all %}
   <div class="qube-rows-set-all" data-qube-rows-set-all="{{ set_all.name }}">
     <span class="qube-rows-set-all-label">{{ qube_t('question.set_all') }}</span>

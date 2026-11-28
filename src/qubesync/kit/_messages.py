@@ -13,10 +13,14 @@ MESSAGES = {
     "status.added": "Added to QuickBooks",
     "status.done": "Done",
     "status.done_with": "Done: %{outcome}",
+    "status.done_with_errors": "Done, but some didn't go through",
+    "status.realtime_required": "This company file's connection needs an upgrade to realtime before this can sync.",
+    "status.cancelling": "Cancelling…",
     "status.failed": "Couldn't sync",
     "status.not_started": "it couldn't be sent",
     "status.cancelled": "Cancelled",
     "status.cancel_reason": "it was stopped before it finished",
+    "status.company_file_changed": "its connection was switched to another company file",
     "status.needs_answer": "Needs your answer",
     "status.starting": "Sending to QuickBooks",
     "status.unconfirmed": "Still waiting for QuickBooks",
@@ -50,11 +54,35 @@ MESSAGES = {
     "errors.question_changed": (
         "This question changed after the page loaded, so your answer wasn't sent. The page now shows the latest."
     ),
+    "errors.question_moved_on": (
+        "This question was already answered or has changed, so your answer wasn't sent. If QuickBooks needs "
+        "anything else, it will ask here."
+    ),
+    "connection.set_up_again": "Set up QuickBooks again",
+    "connection.use_different_company_file": "Use a different company file",
+    "connection.review_links.intro": (
+        "This company file has these records under other names. Check whether each is still the same record."
+    ),
+    "connection.review_links.renamed": "%{record} “%{old_name}” is “%{new_name}” in QuickBooks now.",
+    "connection.review_links.same": "Same record",
+    "connection.review_links.not_same": "Not the same",
     "errors.answer_refused": "That answer couldn't be used. Check it and try again.",
     "errors.answer_refused_with": "That answer couldn't be used: %{detail}",
     "question.set_all": "Set all to:",
     "question.use_pick": "Use this one",
-    "question.use_for_all": "Use for all %{count}",
+    "question.use_for_all.one": "Use for the other record too",
+    "question.use_for_all.other": "Use for the other %{count} records too",
+    "question.used_for_all.one": "Also filled in on the other record.",
+    "question.used_for_all.other": "Also filled in on the other %{count} records.",
+    "question.choose": "Choose…",
+    "question.optional": "(optional)",
+    "question.needs_script": "Answering this needs JavaScript. Turn it on for this page, or answer from a browser that has it.",
+    "question.search_changed": "This question has changed. Reload the page to see the latest.",
+    "question.step": "%{position} of %{count}",
+    "question.back": "Back",
+    "question.next": "Next",
+    "question.disclose_choice": "or %{label}…",
+    "question.search_quickbooks": "Search QuickBooks…",
     "question.or": "or",
     "question.pick_a_match": "Pick one of the matches.",
     "question.no_matches": "No matches",
@@ -93,8 +121,14 @@ def messages():
 def t(key, **values):
     # type: (str, **Any) -> str
     """The message for key (status.running, say), its %{name} placeholders filled from values.
-    Raises KeyError for a key that isn't one of MESSAGES'."""
+    A key with .one and .other forms (question.use_for_all) takes the one for count == 1, unless
+    the messages setting gives the key a plain string. Raises KeyError for a key that isn't one of
+    MESSAGES'."""
+    every = messages()
     if key not in MESSAGES:
-        raise KeyError("qubesync.kit: no message %r" % (key,))
-    text = messages()[key]
+        if key + ".other" not in MESSAGES:
+            raise KeyError("qubesync.kit: no message %r" % (key,))
+        if not isinstance(every.get(key), str):
+            key = key + (".one" if values.get("count") == 1 else ".other")
+    text = every[key]
     return _PLACEHOLDER.sub(lambda m: str(values[m.group(1)]) if m.group(1) in values else m.group(0), text)

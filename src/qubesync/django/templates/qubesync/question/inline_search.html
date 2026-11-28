@@ -1,0 +1,6 @@
+{% autoescape on %}{# A search beside offered records (question.searches): its box alone under them, "Search QuickBooks…". No submit: the script puts the match picked in it as a row with the offered records. Hidden until the script runs. #}{% load qubesync %}
+<form class="{% qube_classes "choice" "qube-choice" "qube-search-inline" %}" method="post" action="{{ choice.action_url }}" id="{{ choice.form_id }}" data-qube-choice="{{ choice.id }}" data-qube-choice-kind="form" data-qube-choice-role="{{ choice.role }}" data-qube-needs-script hidden>
+  {% csrf_token %}
+  <input type="hidden" name="choice" value="{{ choice.id }}">
+  {% for field in choice.fields %}{% include field.template %}{% endfor %}
+</form>{% endautoescape %}

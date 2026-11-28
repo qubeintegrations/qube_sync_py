@@ -13,7 +13,7 @@ store when the db_session setting is set, else Django's once qubesync.django is 
 import contextlib
 import datetime
 import importlib
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ._errors import CONFIG_FILE, NotConfigured
 from ._settings import settings
@@ -30,6 +30,10 @@ NOTIFICATION = "notification"
 SYNC_MARK = "sync_mark"
 QUEUED_REQUEST = "queued_request"
 REQUEST_DELIVERY = "request_delivery"
+
+# The filters of a QuickBooks link the kit uses: not the old company file's (stale_since), not
+# missing from the new one, and not waiting for the app's review.
+CURRENT_LINK = {"stale_since": None, "missing_since": None, "review_since": None}
 
 
 class Store(object):
@@ -106,6 +110,27 @@ class Store(object):
     def ids(self, query, limit):
         # type: (Any, int) -> List[Any]
         """Up to limit ids of the rows query (the ORM's own) finds."""
+        raise NotImplementedError
+
+    def update_all(self, model_name, values, **filters):
+        # type: (str, Dict[str, Any], **Any) -> int
+        """Sets values on the rows filters find, in one UPDATE, and returns how many. Inside
+        atomic it's part of that transaction; outside, it's committed."""
+        raise NotImplementedError
+
+    def refresh(self, row):
+        # type: (Any) -> None
+        """row read again from the database, so what update_all wrote shows and nothing is left
+        for the ORM to write."""
+        raise NotImplementedError
+
+    def values(self, model_name, column, **filters):
+        # type: (str, str, **Any) -> List[Any]
+        """The distinct values of column on the rows filters find, sorted."""
+        raise NotImplementedError
+
+    def count(self, model_name, **filters):
+        # type: (str, **Any) -> int
         raise NotImplementedError
 
     def delete_all(self, model_name, **filters):

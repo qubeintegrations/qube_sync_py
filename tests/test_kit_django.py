@@ -150,7 +150,8 @@ def test_patterns_takes_another_sign_in():
     urls.patterns(sign_in=staff_only)
 
     assert sorted(seen) == [
-        "answer", "connect", "disconnect", "disconnect_form", "onboarding", "redeliver", "retry_start", "search",
+        "answer", "company_file", "confirm_link", "connect", "disconnect", "disconnect_form", "onboarding", "redeliver", "reject_link",
+        "retry_start", "search",
         "storyboard", "storyboard", "storyboard_answer", "storyboard_search",
     ]
 
@@ -288,3 +289,53 @@ def test_qube_sync_status_gives_the_page_where_the_record_stands(app, world, acc
 
     connection.link(invoice, kind="invoice", qb_id="TXN-1")
     assert page.render({"invoice": invoice, "connection": connection}) == "not_sent/in_quickbooks"
+
+
+@pytest.mark.parametrize("vendor,sql", [
+    ("postgresql", "ALTER TABLE qube_connections ALTER COLUMN connection_type SET DEFAULT 'realtime'"),
+    ("mysql", "ALTER TABLE qube_connections ALTER connection_type SET DEFAULT 'realtime'"),
+    ("sqlite", None),
+])
+def test_migration_0004_keeps_connection_types_default_in_the_database(vendor, sql):
+    # Code from before the migration doesn't send connection_type: its INSERT needs the default.
+    import importlib
+
+    from django.db import migrations
+
+    module = importlib.import_module("qubesync.django.migrations.0004_connection_type_and_company_file")
+    ran = [op for op in module.Migration.operations if isinstance(op, migrations.RunPython)]
+    assert len(ran) == 1
+
+    class Editor(object):
+        executed = []
+
+        class connection(object):
+            pass
+
+        def execute(self, statement):
+            self.executed.append(statement)
+
+    editor = Editor()
+    editor.connection.vendor = vendor
+    ran[0].code(None, editor)
+    assert editor.executed == ([sql] if sql else [])
+
+
+def test_the_pieces_escape_what_they_print_with_autoescape_off_in_the_engine():
+    # An app whose template engine turns autoescape off still gets escaped screens.
+    import os
+
+    from django.template import Context, Engine
+
+    import qubesync.django
+    import qubesync.kit as kit
+
+    templates = os.path.join(os.path.dirname(qubesync.django.__file__), "templates")
+    engine = Engine(dirs=[templates], autoescape=False, libraries={"qubesync": "qubesync.django.templatetags.qubesync"},
+                    builtins=["django.template.defaulttags"])
+    prompt = {"token": "t", "message": "<b>bold</b>", "choices": [{"id": "cancel", "label": "<i>x</i>", "fields": []}]}
+    question = kit.QuestionView(prompt, action_url="/q", search_url="/q/search")
+    shown = engine.get_template("qubesync/question/question.html").render(Context({"question": question, "csrf_token": "c"}))
+
+    assert "&lt;b&gt;bold&lt;/b&gt;" in shown and "<b>bold</b>" not in shown
+    assert "&lt;i&gt;x&lt;/i&gt;" in shown

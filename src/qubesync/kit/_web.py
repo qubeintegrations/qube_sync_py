@@ -4,6 +4,7 @@ framework's response. An app on another framework can do the same.
 
     POST quickbooks/connections                  connect: a connection for the signed-in account
     POST quickbooks/connections/<id>/onboarding  onboarding: one of its connections, through setup again
+    POST quickbooks/connections/<id>/company_file  company_file: one of its connections, to another company file
     DELETE quickbooks/connections/<id>           disconnect: one of its connections, deleted
     POST quickbooks/connections/<id>/disconnect  disconnect too, for an HTML form (no DELETE)
     POST webhooks/qube/runs/<id>                 receive("run", ...): a run's webhooks
@@ -25,18 +26,20 @@ import json
 import logging
 import math
 import os
+import time
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 from .. import webhooks
 from ..v2 import APIError
-from ._defaults import client
+from ._defaults import client, quick_client
+from ._errors import NotReady, RealtimeRequired
 from ._messages import MESSAGES, t
 from ._job import CONNECTION_KIND, REQUEST_KIND, RUN_KIND, enqueue_in_process
 from ._operation import NETWORK_ERRORS
 from ._settings import settings
 from ._models import ENDED_STATES
-from ._store import CONNECTION, QUEUED_REQUEST, RUN, current_store
+from ._store import CONNECTION, QUEUED_REQUEST, QUICKBOOKS_RECORD, RUN, current_store
 from ._views import QuestionView, RunStatusView
 
 log = logging.getLogger("qubesync.kit")
@@ -44,6 +47,7 @@ log = logging.getLogger("qubesync.kit")
 __all__ = [
     "Reply",
     "CHANGED",
+    "MOVED_ON",
     "NOT_STARTING",
     "NOT_QUIET",
     "REDELIVERY_REFUSED",
@@ -51,11 +55,18 @@ __all__ = [
     "RUNS_GOING",
     "DISCONNECT_NO_ANSWER",
     "ERROR_KEY",
+    "REFUSAL_KEY",
+    "back_with_refusal",
+    "kept_refusal",
+    "question_context_kept",
     "SIGNATURE_HEADER",
     "MAX_WEBHOOK_BODY",
     "receive",
     "connect",
     "onboarding",
+    "company_file",
+    "confirm_link",
+    "reject_link",
     "disconnect",
     "answer",
     "search",
@@ -83,6 +94,7 @@ __all__ = [
 # What the page says when a route can't, as message keys (qubesync.kit.t; the messages
 # setting rewords them).
 CHANGED = "errors.question_changed"
+MOVED_ON = "errors.question_moved_on"
 NOT_STARTING = "errors.not_starting"
 NOT_QUIET = "errors.not_quiet"
 REDELIVERY_REFUSED = {409: "errors.no_update_yet", 429: "errors.checked_just_now"}
@@ -92,6 +104,14 @@ DISCONNECT_NO_ANSWER = "errors.disconnect_unreachable"
 
 # Where an adapter keeps a Reply's error for the templates to show once (session key, cookie).
 ERROR_KEY = "qubesync_error"
+# Where it keeps a refused answer (token, choice, message, values), for its question to show with
+# what was typed. Only in a session: without one it keeps the message as the error.
+REFUSAL_KEY = "qubesync_refusal"
+# A refused answer's fields kept for the page to fill again: these types, this many characters.
+KEPT_TYPES = ("text", "number", "boolean", "select")
+KEPT_CHARACTERS = 1000
+# A refusal no page has shown this long after it's kept is dropped, as a flash would be.
+REFUSAL_SECONDS = 300
 
 # What to check, by the reason a webhook's signature was refused.
 SIGNATURE_HINTS = {
@@ -113,16 +133,19 @@ _MODELS = {RUN_KIND: RUN, CONNECTION_KIND: CONNECTION, REQUEST_KIND: QUEUED_REQU
 class Reply(object):
     """What a route answers: a status, and text, JSON or a redirect's location. error is a
     message for the page the redirect goes back to, which the adapter keeps for the templates
-    to show once; fallback is the Reply to answer when it can't keep it (no session)."""
+    to show once; fallback is the Reply to answer when it can't keep it (no session). refusal,
+    for a refused answer, is what its question shows (token, choice, message, values), which an
+    adapter with a session keeps in place of error (REFUSAL_KEY)."""
 
-    def __init__(self, status, text=None, json=None, location=None, error=None, fallback=None):
-        # type: (int, Optional[str], Any, Optional[str], Optional[str], Optional[Reply]) -> None
+    def __init__(self, status, text=None, json=None, location=None, error=None, fallback=None, refusal=None):
+        # type: (int, Optional[str], Any, Optional[str], Optional[str], Optional[Reply], Optional[Dict[str, Any]]) -> None
         self.status = status
         self.text = text
         self.json = json
         self.location = location
         self.error = error
         self.fallback = fallback
+        self.refusal = refusal
 
     def __repr__(self):
         return "<Reply %d%s>" % (self.status, " -> %s" % self.location if self.location else "")
@@ -212,7 +235,9 @@ def connect(request, form, referer=None, host=None, production=True):
     # type: (Any, Mapping[str, Any], Optional[str], Optional[str], bool) -> Reply
     """POST quickbooks/connections, from a "Connect QuickBooks Desktop" button, with an
     optional name: the account's newest never-connected connection back through setup, or a
-    new one (none yet, or new=1). With simulated=1, unless production (the production
+    new one (none yet, or new=1). type is "realtime" or "standard" (default: the
+    connection_type setting); any other answers 422, and only a never-connected connection of
+    that type is sent back through setup. With simulated=1, unless production (the production
     setting, else the adapter's guess), a new connection to a simulated company file, and back
     to referer. The README's "Routes" has the details."""
     account = _signed_in_account(request)
@@ -220,6 +245,10 @@ def connect(request, form, referer=None, host=None, production=True):
         return Reply(401, text="Sign in to connect QuickBooks Desktop.")
     if str(form.get("simulated") or "") == "1":
         return _connect_simulated(account, form, referer, host, settings().get("production", production))
+
+    type_name = str(form.get("type") or "") or settings().connection_type
+    if type_name not in ("realtime", "standard"):
+        return Reply(422, text="type is realtime or standard.")
 
     store = current_store()
     if str(form.get("new") or "") != "1":
@@ -230,12 +259,49 @@ def connect(request, form, referer=None, host=None, production=True):
             owner_type=owner_type,
             owner_id=owner_id,
             status=("pending", "setup_cancelled"),
+            connection_type=type_name,
         )
+        if waiting is None:
+            waiting = _untyped_never_connected(store, owner_type, owner_id, type_name)
         if waiting is not None:
             return _send_to_setup(waiting)
 
-    made = store.create(CONNECTION, owner=account, name=_connection_name(form), status="pending")
+    made = store.create(
+        CONNECTION, owner=account, name=_connection_name(form), status="pending", connection_type=type_name
+    )
     return _send_to_setup(made, fresh=True)
+
+
+# How many never-connected rows of another type Connect asks QuBe Sync about.
+UNTYPED_LOOKUPS = 3
+
+
+def _untyped_never_connected(store, owner_type, owner_id, type_name):
+    # type: (Any, str, str, str) -> Any
+    # A never-connected row no event has typed (revision None) whose type QuBe Sync says is
+    # type_name: a row from before 0.5.0, which the migration labelled realtime. Each lookup is
+    # short (the quick client), the first that gets no answer ends them, and one checked isn't
+    # asked again (revision 0).
+    rows = store.filter(
+        CONNECTION,
+        order=["-created_at", "-id"],
+        limit=UNTYPED_LOOKUPS,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        status=("pending", "setup_cancelled"),
+        revision=None,
+        connection_type__not=[type_name, "simulated"],
+        qube_id__not=None,
+    )
+    for row in rows:
+        try:
+            if row.refresh_type(api=quick_client(), remember=True) == type_name:
+                return row
+        except (APIError,) + NETWORK_ERRORS as error:
+            log.warning("QuBe Sync: couldn't read connection %s's type (%s); not reusing it", row.id, type(error).__name__)
+            if not isinstance(error, APIError):
+                return None  # no more waiting on QuBe Sync for this click
+    return None
 
 
 def _connect_simulated(account, form, referer, host, production):
@@ -243,7 +309,9 @@ def _connect_simulated(account, form, referer, host, production):
     if production is not False:
         return Reply(404, text="Not found.")
 
-    made = current_store().create(CONNECTION, owner=account, name=_connection_name(form), status="pending")
+    made = current_store().create(
+        CONNECTION, owner=account, name=_connection_name(form), status="pending", connection_type="simulated"
+    )
     created = client().create_connection(webhook_url=made.webhook_url, name=made.name, type="simulated")
     made.qube_id = created["id"]
     made._kit_store.save(made, fields=["qube_id"])
@@ -265,6 +333,62 @@ def onboarding(request, connection_id):
     if not _owned(found, owner_type, owner_id):
         return Reply(404, text="Not found.")
     return _send_to_setup(found)
+
+
+def company_file(request, connection_id):
+    # type: (Any, Any) -> Reply
+    """POST quickbooks/connections/<id>/company_file: sends the customer to switch one of the
+    signed-in account's connections to another company file (its links.company_file, renewed
+    as onboarding's is). QuBe Sync then sends connection.company_file_changed. A simulated
+    connection, or one QuBe Sync never answered, answers 404, as another account's does."""
+    account = _signed_in_account(request)
+    if account is None:
+        return Reply(401, text="Sign in to connect QuickBooks Desktop.")
+
+    store = current_store()
+    owner_type, owner_id = store.key_for(account)
+    found = store.get(CONNECTION, connection_id)
+    if not _owned(found, owner_type, owner_id) or not found.qube_id or found.simulated():
+        return Reply(404, text="Not found.")
+    return _send_to_setup(found, link="company_file")
+
+
+def confirm_link(request, connection_id, link_id, referer=None, host=None):
+    # type: (Any, Any, Any, Optional[str], Optional[str]) -> Reply
+    """POST quickbooks/connections/<id>/links/<link_id>/confirm, from the review links template:
+    one of the signed-in account's connections' links under review is the same record
+    (Connection.confirm_link), then back to the page. One settled already (a second click,
+    another tab) goes back as it is. Another account's connection, or a link not on it, is 404."""
+    return _settle_link(request, connection_id, link_id, "confirm_link", referer, host)
+
+
+def reject_link(request, connection_id, link_id, referer=None, host=None):
+    # type: (Any, Any, Any, Optional[str], Optional[str]) -> Reply
+    """POST quickbooks/connections/<id>/links/<link_id>/reject: the link isn't the same record
+    (Connection.reject_link)."""
+    return _settle_link(request, connection_id, link_id, "reject_link", referer, host)
+
+
+def _settle_link(request, connection_id, link_id, how, referer, host):
+    # type: (Any, Any, Any, str, Optional[str], Optional[str]) -> Reply
+    account = _signed_in_account(request)
+    if account is None:
+        return Reply(401, text="Sign in to connect QuickBooks Desktop.")
+
+    store = current_store()
+    owner_type, owner_id = store.key_for(account)
+    found = store.get(CONNECTION, connection_id)
+    if not _owned(found, owner_type, owner_id):
+        return Reply(404, text="Not found.")
+    link = store.get(QUICKBOOKS_RECORD, link_id)
+    if link is None or str(link.connection_id) != str(found.id):
+        return Reply(404, text="Not found.")
+    if link.under_review():
+        try:
+            getattr(found, how)(link)
+        except ValueError:
+            pass  # settled meanwhile (a second click, another tab)
+    return Reply(303, location=back(referer, host))
 
 
 def disconnect(request, connection_id, referer=None, host=None):
@@ -296,9 +420,13 @@ def disconnect(request, connection_id, referer=None, host=None):
 
 def _work_going(store, connection):
     # type: (Any, Any) -> bool
-    return store.exists(RUN, connection_id=connection.id, state__not=list(ENDED_STATES)) or store.exists(
-        QUEUED_REQUEST, connection_id=connection.id, ended_at=None
-    )
+    # A start refused as realtime_required isn't going: nothing of it is at QuBe Sync. The kit's
+    # own link checks don't count either: they go with the connection.
+    states = list(ENDED_STATES) + ["realtime_required"]
+    if store.exists(RUN, connection_id=connection.id, state__not=states):
+        return True
+    going = store.values(QUEUED_REQUEST, "operation", connection_id=connection.id, ended_at=None)
+    return any(not str(slug).startswith("qubesync.check_links:") for slug in going)
 
 
 # Already gone there (404) is gone.
@@ -332,11 +460,12 @@ def _connection_name(form):
     return name[:255] or None
 
 
-def _send_to_setup(connection, fresh=False):
-    # type: (Any, bool) -> Reply
+def _send_to_setup(connection, fresh=False, link="onboarding"):
+    # type: (Any, bool, str) -> Reply
     # fresh: a row this request wrote, which no earlier create can have been made for. Any
     # other row without an id may have an earlier create that landed before its id was saved:
-    # that connection, not a second one.
+    # that connection, not a second one. link: the connection's link to send them to, else its
+    # onboarding.
     if not fresh and not connection.qube_id:
         connection.adopt_qube_connection()
     api = client()
@@ -345,13 +474,14 @@ def _send_to_setup(connection, fresh=False):
         made = api.regenerate_onboarding(connection.qube_id)
     else:
         made = api.create_connection(
-            webhook_url=connection.webhook_url, name=connection.name, type=settings().connection_type
+            webhook_url=connection.webhook_url, name=connection.name, type=connection.connection_type
         )
         connection.qube_id = made["id"]
         connection._kit_store.save(connection, fields=["qube_id"])
 
     # 303, so the browser follows the POST with a GET.
-    return Reply(303, location=made["links"]["onboarding"])
+    links = made.get("links") or {}
+    return Reply(303, location=links.get(link) or links["onboarding"])
 
 
 # -- Questions and the start retry -----------------------------------------------------------
@@ -409,7 +539,8 @@ def answer(request, run_id, form, referer=None, host=None):
     its fields, to the question's links.decisions, and sends them back to the page (referer,
     when it's this app's: host), with why when it didn't go through. The question is forgotten
     once it's answered, or once QuBe Sync says it was answered or asked again since (a 409, or
-    a 400 such as not_awaiting_input)."""
+    a 400 such as not_awaiting_input): either way the run has moved past it, so it reads as
+    running until its next webhook. A cancel reads "Cancelling…" until then."""
     found = authorized_run(request, run_id, "an answer or search")
     if isinstance(found, Reply):
         return found
@@ -428,10 +559,10 @@ def answer(request, run_id, form, referer=None, host=None):
             raise
         # A field QuBe Sync couldn't take: its errors.detail says which.
         if error.status == 422:
-            return back_with_error(refusal(error), 422, referer, host)
-        asked.answered(question.get("token"))
-        return back_with_error(CHANGED, 409, referer, host)
-    asked.answered(question.get("token"), taken=True)
+            return back_with_refusal(question, picked, form, refusal(error), referer, host)
+        asked.answered(question.get("token"), taken=True)
+        return back_with_error(MOVED_ON, 409, referer, host)
+    asked.answered(question.get("token"), taken=True, cancelling=_cancel(picked))
     return Reply(303, location=back(referer, host))
 
 
@@ -463,16 +594,23 @@ def search(request, run_id, args):
         return Reply(error.status, json=[])  # the question has changed (409), say
 
 
-# What a search is asked about: q of 2 to 100 characters, a field name of 1 to 100.
+# What a search is asked about: q of 2 to 100 characters, a field name of 1 to 100. Empty
+# browses (the list's first records, as a box is focused); one letter isn't a search.
 def _searchable(q, field):
     # type: (str, str) -> bool
-    return 2 <= len(q) <= 100 and 1 <= len(field) <= 100
+    return (q == "" or 2 <= len(q) <= 100) and 1 <= len(field) <= 100
+
+
+def _cancel(picked):
+    # type: (Dict[str, Any]) -> bool
+    return picked.get("role") == "cancel" if "role" in picked else picked.get("id") == "cancel"
 
 
 def retry_start(request, run_id, referer=None, host=None):
     # type: (Any, Any, Optional[str], Optional[str]) -> Reply
     """POST qube/runs/<id>/retry_start, from the run status template's "Try sending again"
-    button: sends a start QuBe Sync never confirmed (a run still "starting") again, with the
+    button: sends a start QuBe Sync never confirmed (a run still "starting", or one refused as
+    realtime_required once the connection is upgraded) again, with the
     same reference as its Idempotency-Key (Run.retry_start), so a start that did land answers
     with its run rather than making another. authorize_question decides who may, as for
     answering the run's questions."""
@@ -480,14 +618,14 @@ def retry_start(request, run_id, referer=None, host=None):
     if isinstance(found, Reply):
         return found
     run = found[0]
-    if run.state != "starting":
+    if run.state not in ("starting", "realtime_required"):
         return back_with_error(NOT_STARTING, 409, referer, host)
 
     try:
         run.retry_start()
-    except (APIError,) + NETWORK_ERRORS as error:
-        # Refused (the run is now failed) or no answer again (still unconfirmed): the status on
-        # the page says which.
+    except (APIError, RealtimeRequired, NotReady) + NETWORK_ERRORS as error:
+        # Refused (the run is now failed), still standard, no answer again (still unconfirmed),
+        # or a run from before a company file change still being settled: the status says which.
         log.warning("QuBe Sync: run %s's start retry didn't go through (%s)", run.id, type(error).__name__)
     return Reply(303, location=back(referer, host))
 
@@ -527,16 +665,43 @@ def back_with_error(message, status, referer=None, host=None):
 # -- The templates' context ------------------------------------------------------------------
 
 
-def question_context(record, operation, action_for, error=None):
-    # type: (Any, str, Callable[[Any], str], Optional[str]) -> Dict[str, Any]
+def kept_refusal(kept):
+    # type: (Any) -> Optional[Dict[str, Any]]
+    """A refusal as an adapter kept it, or None once it's over REFUSAL_SECONDS old."""
+    if not isinstance(kept, dict):
+        return None
+    at = kept.get("at")
+    if isinstance(at, (int, float)) and time.time() - at > REFUSAL_SECONDS:
+        return None
+    return kept
+
+
+def question_context_kept(record, operation, action_for, error=None, session=None):
+    # type: (Any, str, Callable[[Any], str], Optional[str], Any) -> Dict[str, Any]
+    """question_context with the refusal a session keeps (REFUSAL_KEY), taken only by the question
+    it was for, so a page's other questions leave it alone; a stale one is dropped."""
+    kept = session.get(REFUSAL_KEY) if session is not None else None
+    refusal = kept_refusal(kept)
+    if kept is not None and refusal is None:
+        session.pop(REFUSAL_KEY, None)
+    values = question_context(record, operation, action_for, error=error, refusal=refusal)
+    question = values["question"]
+    if refusal is not None and question is not None and question.refused_choice is not None:
+        session.pop(REFUSAL_KEY, None)
+    return values
+
+
+def question_context(record, operation, action_for, error=None, refusal=None):
+    # type: (Any, str, Callable[[Any], str], Optional[str], Optional[Dict[str, Any]]) -> Dict[str, Any]
     """What the question template (qubesync/question.html) reads: question, a QuestionView of
     the open question of record's latest run of operation (a slug), or None when it isn't
     asking; prompt (as QuBe Sync sent it), run, action (action_for(run), its question route)
-    and error (a message to show once). Raises ValueError for a slug none of your operations
+    and error (a message to show once). refusal is what a refused answer left (REFUSAL_KEY),
+    shown only on the question it was for. Raises ValueError for a slug none of your operations
     has."""
     _check_operation(operation)
     run = current_store().model(RUN).latest_for(record, operation)
-    question = QuestionView.from_run(run, action_for, error=error)
+    question = QuestionView.from_run(run, action_for, error=error, refusal=refusal if isinstance(refusal, dict) else None)
     if question is None:
         return {"question": None, "prompt": None, "run": run, "action": None, "error": error}
     return {"question": question, "prompt": question.prompt, "run": run, "action": question.action_url, "error": error}
@@ -620,6 +785,10 @@ def rows_data(field, form):
             if column["name"] not in (row.get("columns") or []):
                 continue
             text = str(form.get("data[%s][%s][%s]" % (field["name"], row["key"], column["name"])) or "").strip()
+            # A checkbox, as a choice's: true or false (QuBe Sync drops one whose "when" doesn't hold).
+            if column.get("type") == "boolean":
+                values[column["name"]] = text == "true"
+                continue
             if text:
                 values[column["name"]] = number(text) if column.get("type") == "number" else text
         rows[row["key"]] = values
@@ -650,6 +819,34 @@ def refusal(error):
     if detail:
         return t("errors.answer_refused_with", detail=detail)
     return t("errors.answer_refused")
+
+
+def back_with_refusal(question, picked, form, message, referer=None, host=None):
+    # type: (Dict[str, Any], Dict[str, Any], Mapping[str, Any], str, Optional[str], Optional[str]) -> Reply
+    """Back to the question with why it was refused and what was typed in its own simple fields
+    (not a search's pick or a rows field), when that fits a cookie session (KEPT_CHARACTERS)."""
+    from ._views import FieldView
+
+    values = {}  # type: Dict[str, str]
+    for field in picked.get("fields") or []:
+        if not isinstance(field, dict) or FieldView.type_of(field) not in KEPT_TYPES:
+            continue
+        name = str(field.get("name") or "")
+        text = form.get("data[%s]" % name)
+        if isinstance(text, str) and text:
+            values[name] = text
+    if sum(len(name) + len(text) for name, text in values.items()) > KEPT_CHARACTERS:
+        values = {}
+    kept = {
+        "token": str(question.get("token") or ""),
+        "choice": str(picked.get("id") or ""),
+        "message": message,
+        "values": values,
+        "at": int(time.time()),
+    }
+    reply = back_with_error(message, 422, referer, host)
+    reply.refusal = kept
+    return reply
 
 
 def back(referer, host):
@@ -701,7 +898,7 @@ def storyboard_search(key, args):
     screen = find(key)
     if screen is None:
         return Reply(404, json=[])
-    return Reply(200, json=matches(screen, args.get("field"), args.get("q")))
+    return Reply(200, json=matches(screen, args.get("field"), args.get("q"), args.get("row")))
 
 
 def storyboard_answer(key, screen_url):

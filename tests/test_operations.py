@@ -65,7 +65,23 @@ def test_the_index_matches_the_manifest():
         assert entry.params_in == op["params_in"]
         assert entry.paged == op["paged"]
         assert entry.entity == op["entity"]
+        assert entry.id_param == _id_param(op)
     assert set(ENTITIES) == {op["entity"] for op in ops.values()}
+
+
+def _id_param(op):
+    props = (op.get("params") or {}).get("properties") or {}
+    if op["action"] != "query":
+        return None
+    return next((name for name in ("list_id", "txn_id") if (props.get(name) or {}).get("type") == "array"), None)
+
+
+def test_id_param_names_the_id_list_a_query_takes():
+    assert OPERATIONS["customer.query"].id_param == "list_id"
+    assert OPERATIONS["item_service.query"].id_param == "list_id"
+    assert OPERATIONS["invoice.query"].id_param == "txn_id"
+    assert OPERATIONS["company.query"].id_param is None
+    assert OPERATIONS["customer.create"].id_param is None
 
 
 def test_the_digest_is_the_manifests():

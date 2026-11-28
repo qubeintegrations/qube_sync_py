@@ -1,20 +1,36 @@
 {#- A question (question, a QuestionView): a refusal, its message, what it's about, then its
-    choices by kind: the picks (option rows), each form choice ("or" between), the exits in a
-    footer. A question with neither picks nor forms shows its choices in one row. -#}
+    choices by kind: the picks (option rows), a search box under offered records
+    (question.searches), a decline beside them (question.alongside), each form choice ("or"
+    between), the forms behind "or <its label>…" (question.disclosed), and the exits in a footer.
+    With one form and no picks, the exits share that form's button row (question.joined_form). A
+    question with neither picks nor forms shows its choices in one row.
+    data-qube-button-*-class are the script's, for swapping a button's weight. -#}
 {% autoescape true %}
-<section class="{{ qube_classes('question', 'qube-question') }}" data-qube-question="{{ question.token }}">
-  {% with message=question.error %}{% include "qubesync/error.html" %}{% endwith %}
+<section class="{{ qube_classes('question', 'qube-question') }}" data-qube-question="{{ question.token }}" data-qube-button-class="{{ qube_classes('button') }}" data-qube-button-secondary-class="{{ qube_classes('button_secondary') }}">
+  {% with message=question.error, error_id=question.error_id %}{% include "qubesync/error.html" %}{% endwith %}
   {% include "qubesync/question/message.html" %}
   {% if question.details %}{% include "qubesync/question/details.html" %}{% endif %}
   <div class="qube-choices">
     {% if question.picks %}{% include "qubesync/question/picks.html" %}{% endif %}
+    {% for choice in question.searches %}{% include "qubesync/question/inline_search.html" %}{% endfor %}
+    {% if question.alongside %}
+    <div class="qube-choice-alongside">
+      {% for choice in question.alongside %}{% with exits=[], detached=false %}{% include "qubesync/question/choice.html" %}{% endwith %}{% endfor %}
+    </div>
+    {% endif %}
+    {% set joined = question.joined_form %}
     {% for choice in question.forms %}
-    {% if not loop.first or question.picks %}
+    {% if question.divided(choice, loop.index0) %}
     <div class="{{ qube_classes('choice_divider', 'qube-choice-divider') }}" role="separator"><span>{{ qube_t('question.or') }}</span></div>
     {% endif %}
-    {% include "qubesync/question/choice.html" %}
+    {% with exits=(question.exits if choice is sameas joined else []), detached=false %}{% include "qubesync/question/choice.html" %}{% endwith %}
     {% endfor %}
-    {% if question.exits %}{% include "qubesync/question/footer.html" %}{% endif %}
+    {% for choice in question.disclosed %}{% include "qubesync/question/disclosure.html" %}{% endfor %}
+    {% if joined %}
+    {% for choice in question.exits %}{% with exits=[], detached=true %}{% include "qubesync/question/choice.html" %}{% endwith %}{% endfor %}
+    {% elif question.exits %}
+    {% include "qubesync/question/footer.html" %}
+    {% endif %}
   </div>
 </section>
 {% endautoescape %}

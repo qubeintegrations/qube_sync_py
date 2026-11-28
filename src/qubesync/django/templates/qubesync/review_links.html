@@ -1,0 +1,21 @@
+{% autoescape on %}{# A connection's links the new company file has under another name (review, a ReviewLinksView): each with "Same record" and "Not the same". Nothing when none is under review. #}{% load qubesync %}
+{% if review.visible %}
+<section class="qube-review-links" id="qube-review-links-{{ review.connection_id }}">
+<p class="qube-review-links-intro">{% qube_t "connection.review_links.intro" %}</p>
+<ul class="qube-review-links-list">
+{% for link in review.links %}
+<li class="qube-review-link" id="qube-review-link-{{ link.id }}">
+<span class="qube-review-link-text">{{ link.text }}</span>
+<form class="qube-confirm-link-form" method="post" action="{{ link.confirm_url }}">
+  {% csrf_token %}
+  <button type="submit" class="{% qube_classes "button_secondary" "qube-confirm-link" %}">{% qube_t "connection.review_links.same" %}</button>
+</form>
+<form class="qube-reject-link-form" method="post" action="{{ link.reject_url }}">
+  {% csrf_token %}
+  <button type="submit" class="{% qube_classes "button_secondary" "qube-reject-link" %}">{% qube_t "connection.review_links.not_same" %}</button>
+</form>
+</li>
+{% endfor %}
+</ul>
+</section>
+{% endif %}{% endautoescape %}

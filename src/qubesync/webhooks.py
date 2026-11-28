@@ -573,9 +573,32 @@ class NotificationEvent(Event):
 
 
 class ConnectionEvent(_Revisioned):
-    """A connection connected, cancelled setup, stalled or resumed. Apply it only when newer_than()."""
+    """A connection connected, cancelled setup, stalled, resumed or changed company file. Apply it
+    only when newer_than()."""
 
     type = "connection"
+
+    @property
+    def connected(self):
+        return self.event == "connection.connected"
+
+    @property
+    def setup_cancelled(self):
+        return self.event == "connection.setup_cancelled"
+
+    @property
+    def stalled(self):
+        return self.event == "connection.stalled"
+
+    @property
+    def resumed(self):
+        return self.event == "connection.resumed"
+
+    @property
+    def company_file_changed(self):
+        """The customer chose another company file: stop using the ListIDs/TxnIDs stored for this
+        connection until they're checked on the new file, and wait for ``connected`` again."""
+        return self.event == "connection.company_file_changed"
 
     @property
     def delivery_id(self):

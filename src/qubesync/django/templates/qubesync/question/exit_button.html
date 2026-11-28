@@ -1,0 +1,5 @@
+{% autoescape on %}{# An exit's button in a form choice's row (exit_choice): it submits the exit's own form (form=), rendered detached after the question's forms. #}{% load qubesync %}
+<button type="submit" form="{{ exit_choice.form_id }}" class="{% qube_classes exit_choice.button_piece "qube-choice-button" %}" data-qube-button="{{ exit_choice.style }}" data-qube-exit="{{ exit_choice.id }}"{% if exit_choice.role %} data-qube-choice-role="{{ exit_choice.role }}"{% endif %}>
+  {{ exit_choice.label }}
+  {% if exit_choice.detail %}<span class="{% qube_classes "choice_detail" "qube-choice-detail" %}">{{ exit_choice.detail }}</span>{% endif %}
+</button>{% endautoescape %}
