@@ -5,6 +5,30 @@ All notable changes to the QubeSync Python library will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.6.0] - 2026-12-09
+
+### Changed
+
+- Kit: a link's QuickBooks record kind is `qb_kind` everywhere the kit names it, as qube_rails
+  names it: `connection.link(record, qb_kind=..., qb_id=...)`, `qb_id_for(record, qb_kind=...)`,
+  `find_linked(qb_id, qb_kind=...)`, `quickbooks_record(qb_id, qb_kind=...)`,
+  `Operation.quickbooks_ref(record, qb_kind=..., name=...)`, `family_for(qb_kind)`, the
+  `ConnectionEvents.links_checked(qb_kind, found, relinked, review, missing, stale_left)` hook,
+  a link row's `.qb_kind`, and a `LinkCheck.for_kind(...)` class's `qb_kind`. There is no
+  `kind=` alias. What QuBe Sync sends keeps its names: a `records` notification entry's `kind`,
+  an `adds` entry's `kind`, question fields' `kind`, and a delivery's `kind` (run, connection,
+  request).
+- Kit: the `qube_quickbooks_records.kind` column is renamed `qb_kind`. Rename it before this
+  version serves any traffic. Django: `python manage.py migrate qubesync`
+  (`0005_rename_kind_to_qb_kind`). SQLAlchemy: Alembic's autogenerate would drop the column and
+  add a new one, losing every link, so write the revision by hand
+  (`batch_op.alter_column("kind", new_column_name="qb_kind")` in a
+  `batch_alter_table("qube_quickbooks_records")`), or run
+  `ALTER TABLE qube_quickbooks_records RENAME COLUMN kind TO qb_kind;` (PostgreSQL, MySQL 8,
+  SQLite 3.25+). The unique index on it follows the column.
+
 ## [0.5.0] - 2026-11-28
 
 For QuBe Sync's new workflow webhook shape, and the request webhook additions below. One read

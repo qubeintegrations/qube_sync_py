@@ -474,6 +474,21 @@ without the migration every sync fails. Django: `python manage.py migrate qubesy
 autogenerate leaves it out, so existing rows fill). Rows from before get `realtime`; a
 connection's next event corrects one that isn't.
 
+**Upgrading to the next version:** `qube_quickbooks_records.kind` is renamed `qb_kind`, as
+every link argument now is (`link(record, qb_kind=...)`). Rename the column before the new
+version serves any traffic. Django: `python manage.py migrate qubesync` (migration
+`0005_rename_kind_to_qb_kind`). SQLAlchemy: autogenerate sees a dropped column and a new one,
+which loses every link, so write the revision by hand:
+
+```python
+def upgrade():
+    with op.batch_alter_table("qube_quickbooks_records") as batch:  # batch: SQLite
+        batch.alter_column("kind", new_column_name="qb_kind")
+```
+
+or run `ALTER TABLE qube_quickbooks_records RENAME COLUMN kind TO qb_kind;` (PostgreSQL, MySQL
+8, SQLite 3.25 and later). The unique index on (connection, kind, record) follows the column.
+
 ### Settings
 
 `qubesync.kit.configure(...)` in `quickbooks_desktop/config.py`, the only place the kit reads
@@ -704,8 +719,8 @@ class ConnectionEvents(qubesync.kit.ConnectionEvents):
         SyncSetting.objects.filter(connection_id=self.connection.id).update(last_qb_id=None)
 
     # A batch of stale links was looked up on the new file: ask about review, warn about missing.
-    def links_checked(self, kind, found, relinked, review, missing, stale_left):
-        notify_links_checked(self.owner, kind, review, missing)
+    def links_checked(self, qb_kind, found, relinked, review, missing, stale_left):
+        notify_links_checked(self.owner, qb_kind, review, missing)
 
     # The account disconnected it: your rows that point at it go in the same transaction.
     def disconnected(self):
@@ -822,7 +837,7 @@ missing link it has is current again, or held for review. `links_checked` runs i
 answer's row lock: if it raises, the answer is rolled back and the job's retry settles, reports
 and queues the next batch again.
 
-After each batch, `links_checked(kind, found, relinked, review, missing, stale_left)` runs on
+After each batch, `links_checked(qb_kind, found, relinked, review, missing, stale_left)` runs on
 your class (it logs by default). `relinked` and `missing` are the links (`link.record` is your
 record); `review` is `{"link", "record", "old_name", "new_name"}` for each link held for review;
 `stale_left` is 0 once every check is done. When most found ids of a kind are under review, the
@@ -902,21 +917,22 @@ Every ListID and TxnID your app learns is kept against its connection and its li
 QuickBooks gives out ListIDs from one counter per family, so an id is unique only within its
 family of one company file: customers, vendors, employees and other names share one, every item
 type shares another, each other list (accounts, classes, terms...) has its own
-(`qubesync.kit.family_for(kind)`). TxnIDs are kept per transaction type.
+(`qubesync.kit.family_for(qb_kind)`). TxnIDs are kept per transaction type.
 
 ```python
-connection.link(customer, kind="customer", qb_id=list_id, edit_sequence="171", name="Riverbend Electric")
-connection.qb_id_for(customer, kind="customer")      # "80000001-1738310400", or None
-connection.find_linked(list_id, kind="customer")     # your Customer, or None
-connection.find_linked(entity_ref_list_id)           # any family; raises ValueError if the id is in several
-connection.quickbooks_record(list_id, kind="item")   # the row, with kind, edit_sequence and name
+connection.link(customer, qb_kind="customer", qb_id=list_id, edit_sequence="171", name="Riverbend Electric")
+connection.qb_id_for(customer, qb_kind="customer")      # "80000001-1738310400", or None
+connection.find_linked(list_id, qb_kind="customer")     # your Customer, or None
+connection.find_linked(entity_ref_list_id)              # any family; raises ValueError if the id is in several
+connection.quickbooks_record(list_id, qb_kind="item")   # the row, with qb_kind, edit_sequence and name
 ```
 
-A record has one id per kind on a connection; linking it again replaces it. One contact can be
-linked as a customer and as a vendor (two QuickBooks names, two ids). An id already linked in
-that family to another of your records moves to this one, and that's logged; linked again with
-another kind of the same family (an item converted from service to non-inventory), the row's
-kind changes. `qb_id_for` finds an item linked as `item_service` when asked for `item` or
+A link's QuickBooks kind (`"customer"`, `"item_service"`, `"invoice"`...) is its `qb_kind`, the
+argument's name and the `qube_quickbooks_records` column's. A record has one id per kind on a
+connection; linking it again replaces it. One contact can be linked as a customer and as a
+vendor (two QuickBooks names, two ids). An id already linked in that family to another of your
+records moves to this one, and that's logged; linked again with another kind of the same family (an item converted from service to non-inventory), the row's
+`qb_kind` changes. `qb_id_for` finds an item linked as `item_service` when asked for `item` or
 `item_non_inventory`, but never hands out a customer's id as a vendor's. A link takes a row lock
 and runs in a savepoint, retried once when another worker links the same record at the same
 moment.
@@ -948,10 +964,10 @@ class CreateInvoice(qubesync.kit.Operation):
             "operation": "invoice.create",
             "params": {
                 # Its ListID on this connection when it's linked, otherwise its name.
-                "customer_ref": self.quickbooks_ref(customer, kind="customer", name=customer and customer.name),
+                "customer_ref": self.quickbooks_ref(customer, qb_kind="customer", name=customer and customer.name),
                 "ref_number": self.record.number,
                 "invoice_line_add": [
-                    {"item_ref": self.quickbooks_ref(line.item, kind="item", name=line.item.name), "amount": float(line.total)}
+                    {"item_ref": self.quickbooks_ref(line.item, qb_kind="item", name=line.item.name), "amount": float(line.total)}
                     for line in self.record.lines.all()
                 ],
             },
@@ -975,7 +991,7 @@ class CreateInvoice(qubesync.kit.Operation):
         if event.outcome != "added":
             return
         txn = (event.output or {}).get("record") or {}
-        self.connection.link(self.record, kind="invoice", qb_id=txn["txn_id"],
+        self.connection.link(self.record, qb_kind="invoice", qb_id=txn["txn_id"],
                              edit_sequence=txn.get("edit_sequence"), name=txn.get("ref_number"))
         self.record.status = "sent"
         self.record.save()
@@ -1070,7 +1086,7 @@ class FindCustomer(qubesync.kit.Request):
     def answered(self, event):
         found = ((event.response_json or {}).get("data") or [None])[0]
         if found:
-            self.connection.link(self.record, kind="customer", qb_id=found["list_id"], name=found["full_name"])
+            self.connection.link(self.record, qb_kind="customer", qb_id=found["list_id"], name=found["full_name"])
 
     # Every page 1..N is in. Optional.
     def done(self):

@@ -86,9 +86,9 @@ class TestConnection:
         assert not connection.not_checking_in()
 
     def test_links_a_record_by_kind_and_reads_it_back_both_ways(self, world, connection, customer):
-        row = connection.link(customer, kind="customer", qb_id="80000001-1", edit_sequence="171", name="Riverbend Electric")
+        row = connection.link(customer, qb_kind="customer", qb_id="80000001-1", edit_sequence="171", name="Riverbend Electric")
 
-        assert (row.kind, row.list, row.qb_id, row.edit_sequence, row.name) == (
+        assert (row.qb_kind, row.list, row.qb_id, row.edit_sequence, row.name) == (
             "customer",
             "name",
             "80000001-1",
@@ -96,30 +96,30 @@ class TestConnection:
             "Riverbend Electric",
         )
         assert row.record == customer
-        assert connection.qb_id_for(customer, kind="customer") == "80000001-1"
-        assert connection.qb_id_for(customer, kind="vendor") is None
-        assert connection.find_linked("80000001-1", kind="customer") == customer
-        assert connection.find_linked("nope", kind="customer") is None
-        assert connection.quickbooks_record("80000001-1", kind="customer").id == row.id
+        assert connection.qb_id_for(customer, qb_kind="customer") == "80000001-1"
+        assert connection.qb_id_for(customer, qb_kind="vendor") is None
+        assert connection.find_linked("80000001-1", qb_kind="customer") == customer
+        assert connection.find_linked("nope", qb_kind="customer") is None
+        assert connection.quickbooks_record("80000001-1", qb_kind="customer").id == row.id
 
     def test_replaces_a_records_id_for_the_same_kind(self, world, connection, customer):
-        connection.link(customer, kind="customer", qb_id="80000001-1")
-        connection.link(customer, kind="customer", qb_id="80000002-1", edit_sequence="9")
+        connection.link(customer, qb_kind="customer", qb_id="80000001-1")
+        connection.link(customer, qb_kind="customer", qb_id="80000002-1", edit_sequence="9")
 
-        assert connection.qb_id_for(customer, kind="customer") == "80000002-1"
+        assert connection.qb_id_for(customer, qb_kind="customer") == "80000002-1"
         assert world.count(world.QuickbooksRecord) == 1
 
     def test_moves_a_qb_id_between_records_and_logs_it(self, world, account, connection, customer, caplog):
         other = world.customer(account, name="Riverbend (old)")
-        connection.link(other, kind="customer", qb_id="80000001-1")
-        connection.link(customer, kind="customer", qb_id="80000002-1")
+        connection.link(other, qb_kind="customer", qb_id="80000001-1")
+        connection.link(customer, qb_kind="customer", qb_id="80000002-1")
 
         with caplog.at_level(logging.INFO, logger="qubesync.kit"):
-            connection.link(customer, kind="customer", qb_id="80000001-1")
+            connection.link(customer, qb_kind="customer", qb_id="80000001-1")
 
-        assert connection.find_linked("80000001-1", kind="customer") == customer
-        assert connection.qb_id_for(other, kind="customer") is None
-        assert connection.qb_id_for(customer, kind="customer") == "80000001-1"
+        assert connection.find_linked("80000001-1", qb_kind="customer") == customer
+        assert connection.qb_id_for(other, qb_kind="customer") is None
+        assert connection.qb_id_for(customer, qb_kind="customer") == "80000001-1"
         assert world.count(world.QuickbooksRecord) == 1
         key = world.key(customer)
         assert "customer 80000001-1 moved from %s %s to %s %s" % (key, other.id, key, customer.id) in caplog.text
@@ -127,11 +127,11 @@ class TestConnection:
     def test_keeps_the_same_id_on_two_connections_apart(self, world, account, connection, customer):
         second = world.connection(account, qube_id="conn-q-2")
         other = world.customer(account, name="Other file's")
-        connection.link(customer, kind="customer", qb_id="80000001-1")
-        second.link(other, kind="customer", qb_id="80000001-1")
+        connection.link(customer, qb_kind="customer", qb_id="80000001-1")
+        second.link(other, qb_kind="customer", qb_id="80000001-1")
 
-        assert connection.find_linked("80000001-1", kind="customer") == customer
-        assert second.find_linked("80000001-1", kind="customer") == other
+        assert connection.find_linked("80000001-1", qb_kind="customer") == customer
+        assert second.find_linked("80000001-1", qb_kind="customer") == other
 
     def test_owned_by_lists_an_owners_connections(self, world, account, connection):
         second = world.connection(account, qube_id="conn-q-2")
@@ -143,13 +143,13 @@ class TestConnection:
 
     def test_refuses_a_link_without_a_qb_id(self, connection, customer):
         with pytest.raises(ValueError):
-            connection.link(customer, kind="customer", qb_id=None)
+            connection.link(customer, qb_kind="customer", qb_id=None)
 
     @pytest.mark.parametrize("inside", [False, True], ids=["alone", "inside_a_transaction"])
     def test_retries_a_unique_race_once_in_a_savepoint(self, world, connection, customer, monkeypatch, inside):
         # The first try finds nothing (as if another worker hadn't committed yet) and its insert
         # conflicts; the second finds the row and updates it.
-        connection.link(customer, kind="customer", qb_id="80000001-1")
+        connection.link(customer, qb_kind="customer", qb_id="80000001-1")
         store = world.Connection._kit_store
         first = store.first
         misses = []
@@ -169,10 +169,10 @@ class TestConnection:
             # As in a handler, under the run row's lock: the savepoint keeps the outer
             # transaction usable after the conflict.
             with store.atomic():
-                row = connection.link(customer, kind="customer", qb_id="80000001-1", edit_sequence="2")
+                row = connection.link(customer, qb_kind="customer", qb_id="80000001-1", edit_sequence="2")
                 assert store.get("connection", connection.id) is not None
         else:
-            row = connection.link(customer, kind="customer", qb_id="80000001-1", edit_sequence="2")
+            row = connection.link(customer, qb_kind="customer", qb_id="80000001-1", edit_sequence="2")
 
         assert len(misses) == 2
         assert row.edit_sequence == "2"
@@ -195,60 +195,60 @@ class TestListFamilies:
         ]
 
     def test_one_contact_as_a_customer_and_a_vendor(self, world, connection, customer):
-        connection.link(customer, kind="customer", qb_id="80000010-1")
-        connection.link(customer, kind="vendor", qb_id="80000011-1")
+        connection.link(customer, qb_kind="customer", qb_id="80000010-1")
+        connection.link(customer, qb_kind="vendor", qb_id="80000011-1")
 
-        assert connection.qb_id_for(customer, kind="customer") == "80000010-1"
-        assert connection.qb_id_for(customer, kind="vendor") == "80000011-1"
+        assert connection.qb_id_for(customer, qb_kind="customer") == "80000010-1"
+        assert connection.qb_id_for(customer, qb_kind="vendor") == "80000011-1"
         assert {row.list for row in world.all(world.QuickbooksRecord)} == {"name"}
 
     def test_finds_an_entity_refs_id_with_no_kind(self, connection, customer):
-        connection.link(customer, kind="vendor", qb_id="80000011-1")
+        connection.link(customer, qb_kind="vendor", qb_id="80000011-1")
 
         assert connection.find_linked("80000011-1") == customer
-        assert connection.find_linked("80000011-1", kind="customer") == customer  # the same name family
-        assert connection.quickbooks_record("80000011-1").kind == "vendor"
+        assert connection.find_linked("80000011-1", qb_kind="customer") == customer  # the same name family
+        assert connection.quickbooks_record("80000011-1").qb_kind == "vendor"
 
     def test_an_item_linked_as_item_service_answers_item_and_relinks_with_a_new_kind(self, world, connection, customer):
-        connection.link(customer, kind="item_service", qb_id="80000003-1")
+        connection.link(customer, qb_kind="item_service", qb_id="80000003-1")
 
-        assert connection.qb_id_for(customer, kind="item") == "80000003-1"
-        assert connection.qb_id_for(customer, kind="item_non_inventory") == "80000003-1"
-        assert connection.find_linked("80000003-1", kind="item") == customer
+        assert connection.qb_id_for(customer, qb_kind="item") == "80000003-1"
+        assert connection.qb_id_for(customer, qb_kind="item_non_inventory") == "80000003-1"
+        assert connection.find_linked("80000003-1", qb_kind="item") == customer
 
-        connection.link(customer, kind="item_non_inventory", qb_id="80000003-1", edit_sequence="2")
+        connection.link(customer, qb_kind="item_non_inventory", qb_id="80000003-1", edit_sequence="2")
 
         rows = world.all(world.QuickbooksRecord, list="item")
-        assert [(row.kind, row.edit_sequence) for row in rows] == [("item_non_inventory", "2")]
+        assert [(row.qb_kind, row.edit_sequence) for row in rows] == [("item_non_inventory", "2")]
 
     def test_the_same_id_in_two_families_links_two_records(self, world, account, connection, customer):
         contact = world.customer(account, name="Lone Star Supply")
-        connection.link(contact, kind="customer", qb_id="80000003-1")
-        connection.link(customer, kind="account", qb_id="80000003-1")
+        connection.link(contact, qb_kind="customer", qb_id="80000003-1")
+        connection.link(customer, qb_kind="account", qb_id="80000003-1")
 
-        assert connection.find_linked("80000003-1", kind="customer") == contact
-        assert connection.find_linked("80000003-1", kind="account") == customer
+        assert connection.find_linked("80000003-1", qb_kind="customer") == contact
+        assert connection.find_linked("80000003-1", qb_kind="account") == customer
         assert world.count(world.QuickbooksRecord) == 2
 
     def test_a_no_kind_lookup_in_several_families_raises(self, world, account, connection, customer):
         contact = world.customer(account, name="Lone Star Supply")
-        connection.link(contact, kind="customer", qb_id="80000003-1")
-        connection.link(customer, kind="class", qb_id="80000003-1")
+        connection.link(contact, qb_kind="customer", qb_id="80000003-1")
+        connection.link(customer, qb_kind="class", qb_id="80000003-1")
 
-        with pytest.raises(ValueError, match=r"more than one kind \(class, customer\): pass kind="):
+        with pytest.raises(ValueError, match=r"more than one kind \(class, customer\): pass qb_kind="):
             connection.find_linked("80000003-1")
 
     def test_never_hands_out_a_customers_id_as_a_vendors(self, connection, customer):
-        connection.link(customer, kind="customer", qb_id="80000010-1")
+        connection.link(customer, qb_kind="customer", qb_id="80000010-1")
 
-        assert connection.qb_id_for(customer, kind="vendor") is None
+        assert connection.qb_id_for(customer, qb_kind="vendor") is None
 
     def test_qb_id_for_raises_when_the_family_has_several_and_none_is_that_kind(self, connection, customer):
-        connection.link(customer, kind="item_service", qb_id="80000003-1")
-        connection.link(customer, kind="item_inventory", qb_id="80000004-1")
+        connection.link(customer, qb_kind="item_service", qb_id="80000003-1")
+        connection.link(customer, qb_kind="item_inventory", qb_id="80000004-1")
 
-        with pytest.raises(ValueError, match="pass kind"):
-            connection.qb_id_for(customer, kind="item")
+        with pytest.raises(ValueError, match="pass qb_kind"):
+            connection.qb_id_for(customer, qb_kind="item")
 
 
 class TestTwoConnections:
@@ -263,8 +263,8 @@ class TestTwoConnections:
 
         assert [r.id for r in world.all(world.Run, connection_id=connection.id)] == [first_run.id]
         assert [r.id for r in world.all(world.Run, connection_id=second.id)] == [second_run.id]
-        assert world.reload(connection).qb_id_for(invoice, kind="invoice") == "T-1"
-        assert world.reload(second).qb_id_for(invoice, kind="invoice") == "T-2"
+        assert world.reload(connection).qb_id_for(invoice, qb_kind="invoice") == "T-1"
+        assert world.reload(second).qb_id_for(invoice, qb_kind="invoice") == "T-2"
 
 
 # -- Adoption --------------------------------------------------------------------------------
@@ -886,16 +886,16 @@ class TestOperationHelpers:
     def test_quickbooks_ref_by_list_id_when_linked_else_by_name_else_none(self, world, run, invoice, customer, connection):
         operation = CreateInvoice(invoice, run)
 
-        assert operation.quickbooks_ref(customer, kind="customer", name="Riverbend Electric") == {"full_name": "Riverbend Electric"}
-        assert operation.quickbooks_ref(None, kind="customer", name=None) is None
+        assert operation.quickbooks_ref(customer, qb_kind="customer", name="Riverbend Electric") == {"full_name": "Riverbend Electric"}
+        assert operation.quickbooks_ref(None, qb_kind="customer", name=None) is None
 
-        connection.link(customer, kind="customer", qb_id="80000001-1")
-        assert operation.quickbooks_ref(customer, kind="customer", name="Riverbend Electric") == {"list_id": "80000001-1"}
+        connection.link(customer, qb_kind="customer", qb_id="80000001-1")
+        assert operation.quickbooks_ref(customer, qb_kind="customer", name="Riverbend Electric") == {"list_id": "80000001-1"}
 
     def test_quickbooks_ref_never_uses_another_connections_link(self, world, account, run, invoice, customer):
-        world.connection(account, qube_id="conn-q-2").link(customer, kind="customer", qb_id="80000001-1")
+        world.connection(account, qube_id="conn-q-2").link(customer, qb_kind="customer", qb_id="80000001-1")
 
-        assert CreateInvoice(invoice, run).quickbooks_ref(customer, kind="customer", name="R") == {"full_name": "R"}
+        assert CreateInvoice(invoice, run).quickbooks_ref(customer, qb_kind="customer", name="R") == {"full_name": "R"}
 
     REFS = {
         "customer_ref": {"list_id": "80000001-1", "type": "customer"},
@@ -923,11 +923,11 @@ class TestOperationHelpers:
 
         assert seen == [("customer_ref", "customer"), ("invoice_line_add.0.item_ref", "item_service"), ("class_ref", "class")]
         assert len(linked) == 3
-        assert connection.quickbooks_record("80000001-1", kind="customer").record == customer
-        item = connection.quickbooks_record("80000002-1", kind="item")
-        assert (item.kind, item.record) == ("item_service", widget)
-        klass = connection.quickbooks_record("80000003-1", kind="class")
-        assert (klass.kind, klass.record) == ("class", invoice)
+        assert connection.quickbooks_record("80000001-1", qb_kind="customer").record == customer
+        item = connection.quickbooks_record("80000002-1", qb_kind="item")
+        assert (item.qb_kind, item.record) == ("item_service", widget)
+        klass = connection.quickbooks_record("80000003-1", qb_kind="class")
+        assert (klass.qb_kind, klass.record) == ("class", invoice)
 
     def test_link_references_links_a_records_notifications_records_at_each_path_with_name_and_edit_sequence(self, world, account, run, invoice, customer, connection):
         widget = world.customer(account, name="Widget (an item, here)")
@@ -948,12 +948,12 @@ class TestOperationHelpers:
 
         assert seen == [("customer_ref", "picked"), ("invoice_line_add.0.item_ref", "created"), ("invoice_line_add.2.item_ref", "created")]
         assert len(linked) == 3
-        found = connection.quickbooks_record("80000001-1", kind="customer")
+        found = connection.quickbooks_record("80000001-1", qb_kind="customer")
         assert (found.record, found.edit_sequence, found.name) == (customer, "17", "Riverbend Electric")
 
         # The ending's refs, after: the name and edit sequence the notification stored stay.
         operation.link_references(self.event_with("workflow_run.completed", run, {"refs": {"customer_ref": self.REFS["customer_ref"]}}), lambda p, e: customer)
-        found = connection.quickbooks_record("80000001-1", kind="customer")
+        found = connection.quickbooks_record("80000001-1", qb_kind="customer")
         assert (found.edit_sequence, found.name) == ("17", "Riverbend Electric")
 
     def test_link_references_skips_none_and_works_on_a_cancelled_ending(self, run, invoice, customer):
@@ -1111,12 +1111,12 @@ class TestConnectionEvents:
 
     def test_a_company_file_change_sets_it_back_to_pending_and_marks_its_links_stale(self, world, account, connection, customer):
         connection = deliver(world, "connection", connection, vector_body("connection.stalled"))
-        connection.link(customer, kind="customer", qb_id="80000001-1", name="Riverbend Electric")
+        connection.link(customer, qb_kind="customer", qb_id="80000001-1", name="Riverbend Electric")
         connection = deliver(world, "connection", connection, vector_body("connection.company_file_changed"))
 
         assert (connection.status, connection.stall_reason, connection.revision) == ("pending", None, 5)
         assert connection.company_file_revision == 5
-        assert connection.qb_id_for(customer, kind="customer") is None
+        assert connection.qb_id_for(customer, qb_kind="customer") is None
         assert connection.checking_link(customer)
         assert ConnectionEvents.calls[-1] == ("company_file_changed", connection.id, "pending")
 
@@ -1272,7 +1272,7 @@ def ended(world, run, state="completed", seconds_ago=0, **fields):
 
 
 def linked(world, connection, invoice, seconds_ago=0):
-    row = connection.link(invoice, kind="invoice", qb_id="TXN-1")
+    row = connection.link(invoice, qb_kind="invoice", qb_id="TXN-1")
     moment = world.Run._kit_store.now() - datetime.timedelta(seconds=seconds_ago)
     return world.update(row, updated_at=moment)
 
@@ -1383,9 +1383,9 @@ class TestSyncStatusScopes:
         return world.Session().query(world.Invoice).filter(world.Invoice.number.like("10%"))
 
     def test_in_and_not_in_quickbooks_by_this_connections_links(self, world, account, connection, invoices):
-        connection.link(invoices[0], kind="invoice", qb_id="TXN-0")
-        connection.link(invoices[1], kind="invoice_copy", qb_id="TXN-1")
-        world.connection(account, qube_id="conn-q-other").link(invoices[2], kind="invoice", qb_id="TXN-2")
+        connection.link(invoices[0], qb_kind="invoice", qb_id="TXN-0")
+        connection.link(invoices[1], qb_kind="invoice_copy", qb_id="TXN-1")
+        world.connection(account, qube_id="conn-q-other").link(invoices[2], qb_kind="invoice", qb_id="TXN-2")
 
         assert self.ids(world, connection.in_quickbooks(world.Invoice)) == self.ids(world, invoices[:2])
         assert self.ids(world, connection.not_in_quickbooks(self.query(world))) == self.ids(world, invoices[2:])
@@ -1406,7 +1406,7 @@ class TestSyncStatusScopes:
             pytest.skip("SQLAlchemy's select()")
         from sqlalchemy import select
 
-        connection.link(invoices[0], kind="invoice", qb_id="TXN-0")
+        connection.link(invoices[0], qb_kind="invoice", qb_id="TXN-0")
 
         found = world.Session().execute(connection.in_quickbooks(select(world.Invoice))).scalars().all()
 

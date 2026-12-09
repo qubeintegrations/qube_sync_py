@@ -142,7 +142,7 @@ class Operation(object):
 
             def ended(self, event):
                 txn = (event.get("output") or {}).get("record") or {}
-                self.connection.link(self.record, kind="invoice", qb_id=txn["txn_id"],
+                self.connection.link(self.record, qb_kind="invoice", qb_id=txn["txn_id"],
                                      edit_sequence=txn.get("edit_sequence"), name=txn.get("ref_number"))
 
         run = CreateInvoice.start(invoice, connection)
@@ -163,7 +163,7 @@ class Operation(object):
     QUBE_WEBHOOK_URL/runs/<run id>, so the job hands each event back to the same class with the
     record, the run and its connection found again. Your record's table needs no QuBe columns:
     the run keeps its reference, revision, state and question, and the QuickBooks ids an ending
-    carries go on the connection (connection.link), keyed by kind.
+    carries go on the connection (connection.link), keyed by qb_kind.
     """
 
     workflow = ""  # the workflow it starts
@@ -487,16 +487,16 @@ class Operation(object):
         # type: (Any) -> None
         self.log_event(event)
 
-    def quickbooks_ref(self, app_record, kind, name=None):
+    def quickbooks_ref(self, app_record, qb_kind, name=None):
         # type: (Any, str, Optional[str]) -> Optional[Dict[str, str]]
         """How the input refers to one of your records in QuickBooks: {"list_id": ...} when
         it's linked on this run's connection (connection.qb_id_for), else {"full_name": name},
         or None when there's neither. Refer by id where you can: a name can match another
         record, or none after a rename.
 
-            "customer_ref": self.quickbooks_ref(customer, kind="customer", name=customer and customer.name)
+            "customer_ref": self.quickbooks_ref(customer, qb_kind="customer", name=customer and customer.name)
         """
-        list_id = self.connection.qb_id_for(app_record, kind=kind) if app_record is not None else None
+        list_id = self.connection.qb_id_for(app_record, qb_kind=qb_kind) if app_record is not None else None
         if list_id:
             return {"list_id": list_id}
         if not name:
@@ -526,7 +526,7 @@ class Operation(object):
                 continue
             row = self.connection.link(
                 app_record,
-                kind=entry.get("type") or entry.get("kind"),
+                qb_kind=entry.get("type") or entry.get("kind"),
                 qb_id=entry["list_id"],
                 edit_sequence=entry.get("edit_sequence"),
                 name=entry.get("full_name"),

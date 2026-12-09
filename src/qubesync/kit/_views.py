@@ -983,7 +983,7 @@ class ReviewLinksView(object):
             elif record is not None:
                 words = _model_name(record)
             else:
-                words = str(link.kind or "").replace("_", " ").capitalize()
+                words = str(link.qb_kind or "").replace("_", " ").capitalize()
             text = t(
                 "connection.review_links.renamed",
                 record=words,

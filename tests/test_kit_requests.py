@@ -337,7 +337,7 @@ class TestPruning:
         failed_at_start = world.update(world.run(invoice, connection, state="failed"), updated_at=days_ago(world, 40))
         old_going = world.update(world.run(invoice, connection, state="running"), updated_at=days_ago(world, 40))
         recent = world.run(invoice, connection, state="failed", ended_at=days_ago(world, 2))
-        connection.link(invoice, kind="invoice", qb_id="T-1")
+        connection.link(invoice, qb_kind="invoice", qb_id="T-1")
         synced = deliver_run(world, world.run(invoice, connection), "workflow_run.completed")  # a sync mark
 
         old_request = world.request(customer, connection, state="response_received", ended_at=days_ago(world, 40))
@@ -373,7 +373,7 @@ class TestDisconnect:
         run = world.run(invoice, connection)
         world.create(world.Notification, run_id=run.id, delivery_id="d-1")
         deliver_run(world, world.run(invoice, connection), "workflow_run.completed")
-        connection.link(invoice, kind="invoice", qb_id="T-1")
+        connection.link(invoice, qb_kind="invoice", qb_id="T-1")
         deliver(world, world.request(customer, connection), "request: an answer")
         kept = world.run(world.invoice(account, "2"), other)
 

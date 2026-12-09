@@ -128,9 +128,9 @@ class ConnectionEvents(object):
         ids you keep yourself, and ask the customer to finish the setup."""
         self.log_event(event)
 
-    def links_checked(self, kind, found, relinked, review, missing, stale_left):
+    def links_checked(self, qb_kind, found, relinked, review, missing, stale_left):
         # type: (str, int, List[Any], List[Dict[str, Any]], List[Any], int) -> None
-        """A batch of its stale links of kind was looked up on the new file. relinked: found with
+        """A batch of its stale links of qb_kind was looked up on the new file. relinked: found with
         the same name (kept); review: found under another name ({"link", "record", "old_name",
         "new_name"}), unused until you ask the customer and call confirm_link or reject_link;
         missing: not found, kept unused (review a missing transaction before it's sent again).
@@ -139,7 +139,7 @@ class ConnectionEvents(object):
             "QuBe Sync: connection %s: %s links checked on its company file: %d found (%d to review), "
             "%d missing, %d still to check",
             self.connection.id,
-            kind,
+            qb_kind,
             found,
             len(review),
             len(missing),
