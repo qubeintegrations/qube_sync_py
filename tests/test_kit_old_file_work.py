@@ -102,7 +102,7 @@ class TestALateRunEvent:
         assert world.reload(s.invoice).status == "sent"  # the handler still ran
         assert world.count(world.SyncMark, connection_id=s.connection.id) == 0
         assert len(s.stale("T-OLD")) == 1
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") is None
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") is None
         assert len(s.queued("invoice.query")) == 1
         assert "was started before its connection's company file changed" in caplog.text
 
@@ -120,15 +120,15 @@ class TestALateRunEvent:
     def test_never_lets_a_held_link_displace_a_current_one(self, s):
         run = s.run()
         s.switch_file()
-        s.connection.link(s.invoice, kind="invoice", qb_id="T-NEWER", name="1001")  # a newer run's
+        s.connection.link(s.invoice, qb_kind="invoice", qb_id="T-NEWER", name="1001")  # a newer run's
 
         s.deliver(run, s.completed(run))
 
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") == "T-NEWER"
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") == "T-NEWER"
         assert s.links(qb_id="T-OLD") == []
 
     def test_leaves_a_stale_link_stale_rather_than_making_the_old_files_id_current(self, s, clock):
-        s.connection.link(s.invoice, kind="invoice", qb_id="T-OLD", name="1001")
+        s.connection.link(s.invoice, qb_kind="invoice", qb_id="T-OLD", name="1001")
         run = s.run()
         clock.travel(1)
         s.event("connection.company_file_changed", {"revision": 5})  # stays pending: no check yet
@@ -136,14 +136,14 @@ class TestALateRunEvent:
         s.deliver(run, s.completed(run))
 
         assert len(s.stale("T-OLD")) == 1
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") is None
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") is None
 
     def test_keeps_links_stale_through_link_references_and_another_copy_of_the_connection(self, s, world, monkeypatch):
         customer = s.customer
 
         def ended(self, event):
             self.link_references(event, lambda path, entry: customer)
-            world.find(world.Connection, self.connection.id).link(customer, kind="customer", qb_id="80-ELSEWHERE")
+            world.find(world.Connection, self.connection.id).link(customer, qb_kind="customer", qb_id="80-ELSEWHERE")
 
         monkeypatch.setattr(CreateInvoice, "ended", ended)
         run = s.run()
@@ -164,7 +164,7 @@ class TestALateRunEvent:
 
         store = world.Run._kit_store
         assert s.connection.last_synced_at("add_transaction") == store.utc(run.created_at)
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") == "T-OLD"
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") == "T-OLD"
 
 
 class TestALateRequestAnswer:
@@ -174,13 +174,13 @@ class TestALateRequestAnswer:
         linked = []
 
         def answered(self, event):
-            linked.append(self.connection.link(self.record, kind="customer", qb_id="80-OLD"))
+            linked.append(self.connection.link(self.record, qb_kind="customer", qb_id="80-OLD"))
 
         monkeypatch.setattr(FindCustomer, "answered", answered)
         FindCustomer(s.customer, row).handle(webhooks.parse(vector_body("request: an answer", {"id": "req-q-1"})))
 
         assert [link.stale() for link in linked] == [True]
-        assert s.connection.qb_id_for(s.customer, kind="customer") is None
+        assert s.connection.qb_id_for(s.customer, qb_kind="customer") is None
 
 
 class TestStartingARecordWhoseLastRunIsOld:
@@ -277,7 +277,7 @@ class TestStartingARecordWhoseLastRunIsOld:
         assert len(s.started()) == 1
 
     def test_cancels_a_live_old_run_even_while_its_records_links_are_checked(self, s, world, client):
-        s.connection.link(s.invoice, kind="invoice", qb_id="T-1", name="1001")
+        s.connection.link(s.invoice, qb_kind="invoice", qb_id="T-1", name="1001")
         old = s.run(qube_run_id="run-q-old", cancel_url=CANCEL_URL)
         s.switch_file()
         client.returns["cancel_run"] = run_answer("cancelled")
@@ -606,10 +606,10 @@ class TestSettlingBranches:
 
     def test_a_held_link_onto_an_id_current_on_another_record_writes_nothing(self, s, world):
         other = world.invoice(s.account, number="1002")
-        s.connection.link(other, kind="invoice", qb_id="T-1", name="1002")
+        s.connection.link(other, qb_kind="invoice", qb_id="T-1", name="1002")
 
         with s.connection.holding_links("test"):
-            assert s.connection.link(s.invoice, kind="invoice", qb_id="T-1", name="1001") is None
+            assert s.connection.link(s.invoice, qb_kind="invoice", qb_id="T-1", name="1001") is None
 
-        row = s.connection.quickbooks_record("T-1", kind="invoice")
+        row = s.connection.quickbooks_record("T-1", qb_kind="invoice")
         assert (row.record.id, row.name, row.current()) == (other.id, "1002", True)

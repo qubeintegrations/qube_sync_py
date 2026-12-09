@@ -48,9 +48,9 @@ class Setup(object):
         self.northwind = world.customer(self.account, name="Northwind Builders")
         self.invoice = world.invoice(self.account, number="1001")
         self.event("connection.connected")  # revision 1; no stale links yet, so nothing queued
-        self.connection.link(self.riverbend, kind="customer", qb_id=RIVERBEND_ID, edit_sequence="100", name="Riverbend Electric")
-        self.connection.link(self.northwind, kind="customer", qb_id=NORTHWIND_ID, edit_sequence="200", name="Northwind Builders")
-        self.connection.link(self.invoice, kind="invoice", qb_id=INVOICE_ID, edit_sequence="300", name="1001")
+        self.connection.link(self.riverbend, qb_kind="customer", qb_id=RIVERBEND_ID, edit_sequence="100", name="Riverbend Electric")
+        self.connection.link(self.northwind, qb_kind="customer", qb_id=NORTHWIND_ID, edit_sequence="200", name="Northwind Builders")
+        self.connection.link(self.invoice, qb_kind="invoice", qb_id=INVOICE_ID, edit_sequence="300", name="1001")
         self.event("connection.company_file_changed")  # revision 5
         del ConnectionEvents.calls[:]
 
@@ -59,8 +59,8 @@ class Setup(object):
         self.connection = self.world.reload(self.connection)
         return self.connection
 
-    def checks(self, kind):
-        return self.world.all(self.world.QueuedRequest, operation="qubesync.check_links:%s" % kind)
+    def checks(self, qb_kind):
+        return self.world.all(self.world.QueuedRequest, operation="qubesync.check_links:%s" % qb_kind)
 
     def answer(self, row, data, warning=False, page_request_id=None):
         answer = {"status": "success", "data": data}
@@ -85,13 +85,13 @@ class Setup(object):
     def link(self, qb_id):
         return self.world.all(self.world.QuickbooksRecord, qb_id=qb_id)[0]
 
-    def stale(self, kind=None):
+    def stale(self, qb_kind=None):
         rows = [row for row in self.world.all(self.world.QuickbooksRecord, connection_id=self.connection.id) if row.stale()]
-        return [row for row in rows if kind is None or row.kind == kind]
+        return [row for row in rows if qb_kind is None or row.qb_kind == qb_kind]
 
-    def missing(self, kind=None):
+    def missing(self, qb_kind=None):
         rows = [row for row in self.world.all(self.world.QuickbooksRecord, connection_id=self.connection.id) if row.missing()]
-        return [row for row in rows if kind is None or row.kind == kind]
+        return [row for row in rows if qb_kind is None or row.qb_kind == qb_kind]
 
     def back_date(self, row, seconds):
         moment = self.world.Run._kit_store.now() - datetime.timedelta(seconds=seconds)
@@ -165,14 +165,14 @@ class TestStart:
 
         assert (s.connection.status, s.connection.revision, s.connection.company_file_revision) == ("connected", 7, 6)
         assert len(s.stale()) == 3
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") is None
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") is None
         assert [call[0] for call in ConnectionEvents.calls] == ["company_file_changed"]
         assert len(s.client.called("queue")) == queued + 2  # connected already: checked at once
 
-        s.connection.link(s.invoice, kind="invoice", qb_id="9Z-1761000500")  # learned on the new file
+        s.connection.link(s.invoice, qb_kind="invoice", qb_id="9Z-1761000500")  # learned on the new file
         s.event("connection.company_file_changed", {"revision": 6, "delivery_id": "redelivered"})
         s.event("connection.company_file_changed", {"revision": 4, "delivery_id": "older"})
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") == "9Z-1761000500"
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") == "9Z-1761000500"
         assert (s.connection.status, s.connection.revision, s.connection.company_file_revision) == ("connected", 7, 6)
         assert len(ConnectionEvents.calls) == 1
 
@@ -189,8 +189,8 @@ class TestAnAnswer:
             {"list_id": NORTHWIND_ID, "full_name": "Northwind Builders", "edit_sequence": "888"},
         ])
 
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
-        found = s.connection.quickbooks_record(NORTHWIND_ID, kind="customer")
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
+        found = s.connection.quickbooks_record(NORTHWIND_ID, qb_kind="customer")
         assert (found.edit_sequence, found.name) == ("888", "Northwind Builders")
         assert ConnectionEvents.calls == [("links_checked", "customer", 2, [RIVERBEND_ID, NORTHWIND_ID], [], [], 1)]
 
@@ -200,8 +200,8 @@ class TestAnAnswer:
         link = s.link(NORTHWIND_ID)
         assert (link.review_name, link.name) == ("Northwind Ltd", "Northwind Builders")
         assert link.under_review()
-        assert s.connection.qb_id_for(s.northwind, kind="customer") is None
-        assert s.connection.find_linked(NORTHWIND_ID, kind="customer") is None
+        assert s.connection.qb_id_for(s.northwind, qb_kind="customer") is None
+        assert s.connection.find_linked(NORTHWIND_ID, qb_kind="customer") is None
         assert [c.id for c in _all(world, s.connection.in_quickbooks(world.Customer))] == [s.riverbend.id]
         assert ConnectionEvents.calls == [
             ("links_checked", "customer", 2, [RIVERBEND_ID], [(s.northwind.id, "Northwind Builders", "Northwind Ltd")], [], 1)
@@ -217,13 +217,13 @@ class TestAnAnswer:
         riverbend_link, northwind_link = sorted(_all(s.world, s.connection.review_links()), key=lambda r: r.qb_id)
 
         s.connection.confirm_link(riverbend_link)
-        found = s.connection.quickbooks_record(RIVERBEND_ID, kind="customer")
+        found = s.connection.quickbooks_record(RIVERBEND_ID, qb_kind="customer")
         assert (found.name, found.edit_sequence, found.review_name) == ("Riverbend Electric Co", "777", None)
         assert s.connection.link_under_review(s.riverbend) is False
 
         s.connection.reject_link(northwind_link.id)
         assert s.world.reload(northwind_link).missing()
-        assert s.connection.qb_id_for(s.northwind, kind="customer") is None
+        assert s.connection.qb_id_for(s.northwind, qb_kind="customer") is None
         assert s.connection.link_under_review(s.northwind) is False
 
         with pytest.raises(ValueError, match="isn't under review"):
@@ -232,7 +232,7 @@ class TestAnAnswer:
     def test_keeps_an_id_found_when_kept_without_a_name_and_checks_a_review_link_again_on_the_next_switch(self, s):
         s.world.update(s.link(RIVERBEND_ID), name=None)
         s.answer(s.checks("customer")[0], [dict(RIVERBEND_FOUND, full_name="Anything"), {"list_id": NORTHWIND_ID, "full_name": "Northwind Ltd"}])
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
         assert s.link(NORTHWIND_ID).under_review()
 
         s.event("connection.company_file_changed", {"revision": 7})
@@ -245,7 +245,7 @@ class TestAnAnswer:
 
         link = s.link(INVOICE_ID)
         assert link.missing() and not link.stale()
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") is None
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") is None
         assert _all(world, s.connection.in_quickbooks(world.Invoice)) == []
         assert s.connection.checking_link(s.invoice) is False
         assert ConnectionEvents.calls == [("links_checked", "invoice", 0, [], [], [s.invoice.id], 2)]
@@ -262,8 +262,8 @@ class TestAnAnswer:
         s.event("connection.connected", {"revision": 8})
         s.answer(s.checks("customer")[-1], [RIVERBEND_FOUND, {"list_id": NORTHWIND_ID, "full_name": "Northwind Builders"}])
 
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
-        assert s.connection.qb_id_for(s.northwind, kind="customer") == NORTHWIND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.northwind, qb_kind="customer") == NORTHWIND_ID
         assert s.missing("customer") == []
 
     # QuickBooks, 2026-11-27: a 500 warning names only the first missing id, and every id it has
@@ -271,7 +271,7 @@ class TestAnAnswer:
     def test_keeps_the_ids_a_500_answer_returns_and_calls_the_rest_missing_in_one_request(self, s):
         s.answer(s.checks("customer")[0], [RIVERBEND_FOUND], warning=True)
 
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
         assert s.link(NORTHWIND_ID).missing()
         assert len(s.checks("customer")) == 1  # nothing stale left of the kind
 
@@ -312,12 +312,12 @@ class TestAnAnswer:
 
     def test_is_safe_to_deliver_twice_and_leaves_a_link_a_run_linked_since_alone(self, s):
         row = s.checks("customer")[0]
-        s.connection.link(s.northwind, kind="customer", qb_id="80000099-1761000500", name="Northwind Builders")
+        s.connection.link(s.northwind, qb_kind="customer", qb_id="80000099-1761000500", name="Northwind Builders")
         s.answer(row, [RIVERBEND_FOUND])
         s.answer(row, [RIVERBEND_FOUND])
 
-        assert s.connection.qb_id_for(s.northwind, kind="customer") == "80000099-1761000500"
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.northwind, qb_kind="customer") == "80000099-1761000500"
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
         assert len(ConnectionEvents.calls) == 1
 
     def test_queues_the_next_batch_when_a_kind_has_more_than_one(self, s, world, monkeypatch):
@@ -349,7 +349,7 @@ class TestAnAnswer:
 
         assert len(s.checks("customer")) == 2
         s.answer(s.checks("customer")[-1], [RIVERBEND_FOUND])
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
 
     def test_queues_a_failed_check_again_when_a_held_record_is_sent_once_retry_after_has_passed(self, s, world):
         s.connection = world.update(s.connection, connection_type="realtime")
@@ -426,7 +426,7 @@ class TestAnAnswer:
 
         with caplog.at_level(logging.WARNING, logger="qubesync.kit"):
             s.answer(s.checks("customer")[0], [RIVERBEND_FOUND])
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
         assert "couldn't queue its next customer link check" in caplog.text
 
         del client.raises["queue"]
@@ -442,7 +442,7 @@ class TestAnAnswer:
         s.refuse(s.checks("invoice")[0])
 
         assert len(s.stale("invoice")) == 1
-        assert s.connection.qb_id_for(s.invoice, kind="invoice") is None
+        assert s.connection.qb_id_for(s.invoice, qb_kind="invoice") is None
 
     def test_holds_a_start_or_a_request_for_a_record_whose_link_waits_and_lets_one_with_no_link_go(self, s, world):
         s.connection = world.update(s.connection, connection_type="realtime")
@@ -461,8 +461,8 @@ class TestAnAnswer:
 
 def test_keeps_a_kind_it_cant_look_up_by_id_as_missing_when_the_check_starts_and_never_queries_it(s, world, client):
     acme = world.customer(s.account, name="Acme")
-    s.connection.link(s.account, kind="company", qb_id="C1")
-    s.connection.link(acme, kind="payment", qb_id="P1")  # a kind the app named itself
+    s.connection.link(s.account, qb_kind="company", qb_id="C1")
+    s.connection.link(acme, qb_kind="payment", qb_id="P1")  # a kind the app named itself
     world.Run._kit_store.update_all("quickbooks_record", {"stale_since": world.Run._kit_store.now()}, connection_id=s.connection.id)
     s.connection = world.update(s.connection, status="connected")
 
@@ -495,10 +495,10 @@ def test_never_sends_a_stale_links_id_and_a_run_linking_it_on_the_new_file_makes
     run = world.run(s.invoice, s.connection)
     operation = CreateInvoice(s.invoice, run)
 
-    assert operation.quickbooks_ref(s.riverbend, kind="customer", name="Riverbend Electric") == {"full_name": "Riverbend Electric"}
+    assert operation.quickbooks_ref(s.riverbend, qb_kind="customer", name="Riverbend Electric") == {"full_name": "Riverbend Electric"}
 
-    s.connection.link(s.riverbend, kind="customer", qb_id=RIVERBEND_ID, name="Riverbend Electric")
-    assert operation.quickbooks_ref(s.riverbend, kind="customer") == {"list_id": RIVERBEND_ID}
+    s.connection.link(s.riverbend, qb_kind="customer", qb_id=RIVERBEND_ID, name="Riverbend Electric")
+    assert operation.quickbooks_ref(s.riverbend, qb_kind="customer") == {"list_id": RIVERBEND_ID}
     assert len(s.stale("customer")) == 1
 
 
@@ -515,15 +515,15 @@ def test_leaves_the_accounts_other_connections_alone(world, client):
     connection = world.connection(account, qube_id=QUBE_ID)
     other = world.connection(account, qube_id="conn-q-2")
     invoice = world.invoice(account)
-    connection.link(invoice, kind="invoice", qb_id="1A-1760999990", name="1001")
-    other.link(invoice, kind="invoice", qb_id="2B-1760999990")
+    connection.link(invoice, qb_kind="invoice", qb_id="1A-1760999990", name="1001")
+    other.link(invoice, qb_kind="invoice", qb_id="2B-1760999990")
     from qubesync.kit._models import advance_sync_mark
 
     advance_sync_mark(other, "sync_customer", world.Run._kit_store.now())
     kit.run("connection", str(connection.id), vector_body("connection.company_file_changed"))
 
     other = world.reload(other)
-    assert other.qb_id_for(invoice, kind="invoice") == "2B-1760999990"
+    assert other.qb_id_for(invoice, qb_kind="invoice") == "2B-1760999990"
     assert _all(world, other.stale_links()) == []
     assert other.last_synced_at("sync_customer") is not None
     assert other.status == "connected"
@@ -532,11 +532,11 @@ def test_leaves_the_accounts_other_connections_alone(world, client):
 def test_leaves_another_connections_links_alone_through_a_check(world, client):
     s = Setup(world, client)
     other = world.connection(s.account, qube_id="conn-q-2")
-    other.link(s.riverbend, kind="customer", qb_id=RIVERBEND_ID, name="Riverbend Electric")
+    other.link(s.riverbend, qb_kind="customer", qb_id=RIVERBEND_ID, name="Riverbend Electric")
     s.event("connection.connected", {"revision": 6})
     s.answer(s.checks("invoice")[0], [], warning=True)
 
-    assert other.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+    assert other.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
     assert _all(world, other.stale_links()) == []
     assert _all(world, other.missing_links()) == []
 
@@ -558,8 +558,8 @@ class TestBoundedChecks:
         s.event("connection.connected", {"revision": 6})
         del ConnectionEvents.calls[:]
 
-    def checks_called(self, s, kind):
-        return [c for c in ConnectionEvents.calls if c[0] == "links_checked" and c[1] == kind]
+    def checks_called(self, s, qb_kind):
+        return [c for c in ConnectionEvents.calls if c[0] == "links_checked" and c[1] == qb_kind]
 
     def test_ends_an_old_files_check_at_once_on_the_next_switch_though_its_webhook_was_lost(self, s, world, clock):
         row = s.checks("customer")[0]
@@ -694,7 +694,7 @@ class TestBoundedChecks:
 
         s.answer(world.reload(first), [RIVERBEND_FOUND])  # a late answer to the first try
 
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
         assert [r.qb_id for r in s.missing("customer")] == [NORTHWIND_ID]
 
     def test_gives_up_on_a_kind_once_max_attempts_checks_in_a_row_got_no_answer(self, s, clock):
@@ -718,7 +718,7 @@ class TestBoundedChecks:
         assert (link.missing_since, link.review_name) == (None, "Riverbend Plumbing")
 
         s.connection.confirm_link(link)
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
 
     @pytest.mark.parametrize("status", [401, 403, 408, 429])
     def test_doesnt_give_up_on_queues_refused_for_a_passing_reason(self, s, status, caplog):
@@ -741,7 +741,7 @@ class TestBoundedChecks:
         calls = []
 
         def links_checked(self, **kwargs):
-            calls.append(kwargs["kind"])
+            calls.append(kwargs["qb_kind"])
             if len(calls) == 1:
                 raise RuntimeError("mailer down")
 
@@ -752,7 +752,7 @@ class TestBoundedChecks:
         s.answer(world.reload(row), [RIVERBEND_FOUND])  # the job's retry
 
         assert len(calls) == 2
-        assert s.connection.qb_id_for(s.riverbend, kind="customer") == RIVERBEND_ID
+        assert s.connection.qb_id_for(s.riverbend, qb_kind="customer") == RIVERBEND_ID
         assert len(s.checks("customer")) == 2
 
     def test_doesnt_count_time_the_connection_was_stalled_as_no_answer(self, s, world, clock):

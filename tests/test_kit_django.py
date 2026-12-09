@@ -243,7 +243,7 @@ def test_simulated_connect_follows_debug_unless_production_is_set(app, world, ac
 def test_the_run_status_tag_takes_a_connection(app, world, account):
     invoice = world.invoice(account)
     connection = world.connection(account)
-    connection.link(invoice, kind="invoice", qb_id="TXN-1")
+    connection.link(invoice, qb_kind="invoice", qb_id="TXN-1")
     page = engines["django"].from_string("{% load qubesync %}{% qube_run_status invoice 'create_invoice' connection=connection %}")
 
     shown = page.render({"invoice": invoice, "connection": connection}, RequestFactory().get("/"))
@@ -287,7 +287,7 @@ def test_qube_sync_status_gives_the_page_where_the_record_stands(app, world, acc
     )
     assert page.render({"invoice": invoice, "connection": connection}) == "not_sent/not_sent"
 
-    connection.link(invoice, kind="invoice", qb_id="TXN-1")
+    connection.link(invoice, qb_kind="invoice", qb_id="TXN-1")
     assert page.render({"invoice": invoice, "connection": connection}) == "not_sent/in_quickbooks"
 
 

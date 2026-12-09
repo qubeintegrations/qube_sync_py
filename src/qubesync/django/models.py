@@ -119,7 +119,7 @@ class QuickbooksRecord(QuickbooksRecordMixin, models.Model):
     connection = models.ForeignKey(
         Connection, on_delete=models.PROTECT, related_name="quickbooks_records", db_index=False
     )
-    kind = models.CharField(max_length=100)
+    qb_kind = models.CharField(max_length=100)
     list = models.CharField(max_length=100)
     qb_id = models.CharField(max_length=100)
     edit_sequence = models.CharField(max_length=255, null=True, blank=True)
@@ -145,7 +145,7 @@ class QuickbooksRecord(QuickbooksRecordMixin, models.Model):
                 fields=["connection", "list", "qb_id"], name="index_qube_quickbooks_records_on_qb_id"
             ),
             models.UniqueConstraint(
-                fields=["connection", "kind", "record_type", "record_id"],
+                fields=["connection", "qb_kind", "record_type", "record_id"],
                 name="index_qube_quickbooks_records_on_record",
             ),
         ]
@@ -153,14 +153,14 @@ class QuickbooksRecord(QuickbooksRecordMixin, models.Model):
         indexes = [models.Index(fields=["connection", "record_type", "record_id"], name="qube_qb_records_connection")]
 
     def save(self, *args, **kwargs):
-        # The family always follows the kind, so a save of the kind alone writes it too.
-        self.list = family_for(self.kind)
+        # The family always follows qb_kind, so a save of qb_kind alone writes it too.
+        self.list = family_for(self.qb_kind)
         if _kind_without_list(kwargs.get("update_fields")):
             kwargs["update_fields"] = list(kwargs["update_fields"]) + ["list"]
         super().save(*args, **kwargs)
 
     def __str__(self):
-        return "QuickbooksRecord %s (%s %s)" % (self.pk, self.kind, self.qb_id)
+        return "QuickbooksRecord %s (%s %s)" % (self.pk, self.qb_kind, self.qb_id)
 
 
 class SyncMark(models.Model):
@@ -241,4 +241,4 @@ class RequestDelivery(models.Model):
 
 
 def _kind_without_list(update_fields):
-    return update_fields is not None and "kind" in update_fields and "list" not in update_fields
+    return update_fields is not None and "qb_kind" in update_fields and "list" not in update_fields

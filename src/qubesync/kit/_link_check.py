@@ -76,24 +76,24 @@ class LinkCheck(Request):
         """.split()
     )
 
-    kind = ""  # set on each kind's class
+    qb_kind = ""  # set on each kind's class
     _kinds = {}  # type: Dict[str, Any]
 
     @staticmethod
-    def id_param(kind):
+    def id_param(qb_kind):
         # type: (Any) -> Optional[str]
         """"list_id" or "txn_id": what kind's query looks records up by, from
         qubesync.operations when it knows the query, else the lists above; None for a kind that
         can't be looked up by id."""
         from ..operations import OPERATIONS
 
-        kind = str(kind)
-        entry = OPERATIONS.get("%s.query" % kind)
+        qb_kind = str(qb_kind)
+        entry = OPERATIONS.get("%s.query" % qb_kind)
         if entry is not None:
             return entry.id_param
-        if kind in LinkCheck.TXN_KINDS:
+        if qb_kind in LinkCheck.TXN_KINDS:
             return "txn_id"
-        return "list_id" if kind in LinkCheck.LIST_KINDS else None
+        return "list_id" if qb_kind in LinkCheck.LIST_KINDS else None
 
     @classmethod
     def start(cls, connection):
@@ -104,24 +104,24 @@ class LinkCheck(Request):
         if not (connection.connected() and connection.qube_id):
             return []
         store = connection._kit_store
-        kinds = store.values(QUICKBOOKS_RECORD, "kind", connection_id=connection.id, stale_since__not=None)
+        kinds = store.values(QUICKBOOKS_RECORD, "qb_kind", connection_id=connection.id, stale_since__not=None)
         queued = []
-        for kind in kinds:
-            if LinkCheck.id_param(kind) is None:
-                LinkCheck.keep_missing(connection, kind)
+        for qb_kind in kinds:
+            if LinkCheck.id_param(qb_kind) is None:
+                LinkCheck.keep_missing(connection, qb_kind)
                 continue
             try:
-                row = LinkCheck.for_kind(kind).queue(connection, connection)
+                row = LinkCheck.for_kind(qb_kind).queue(connection, connection)
             except APIError as error:
                 if not 400 <= error.status < 500:
                     raise
                 log.warning(
-                    "QuBe Sync: connection %s: couldn't check its %s links (%s)", connection.id, kind, error.status
+                    "QuBe Sync: connection %s: couldn't check its %s links (%s)", connection.id, qb_kind, error.status
                 )
-                LinkCheck.give_up_if_exhausted(connection, kind)
+                LinkCheck.give_up_if_exhausted(connection, qb_kind)
                 continue
             except OldFileWorkPending as error:
-                log.info("QuBe Sync: connection %s: its %s link check waits: %s", connection.id, kind, error)
+                log.info("QuBe Sync: connection %s: its %s link check waits: %s", connection.id, qb_kind, error)
                 continue
             if row is not None:
                 queued.append(row)
@@ -137,11 +137,11 @@ class LinkCheck(Request):
         if not (connection.connected() and connection.qube_id):
             return
         store = connection._kit_store
-        for kind in kinds:
-            if LinkCheck.id_param(kind) is None:
-                LinkCheck.keep_missing(connection, kind)
+        for qb_kind in kinds:
+            if LinkCheck.id_param(qb_kind) is None:
+                LinkCheck.keep_missing(connection, qb_kind)
                 continue
-            check = LinkCheck.for_kind(kind)
+            check = LinkCheck.for_kind(qb_kind)
             try:
                 last = store.model(QUEUED_REQUEST).latest_for(connection, check.slug)
                 if last is not None and not LinkCheck._dormant(store, last, connection):
@@ -149,7 +149,7 @@ class LinkCheck(Request):
                 if last is not None and last.qube_id and not last.ended():
                     if not LinkCheck._fail_unanswered(store, last):
                         continue
-                    if LinkCheck.give_up_if_exhausted(connection, kind):
+                    if LinkCheck.give_up_if_exhausted(connection, qb_kind):
                         continue
                 if last is not None and not last.ended():
                     last.updated_at = store.now()  # the back-off counts from this try
@@ -159,16 +159,16 @@ class LinkCheck(Request):
                 log.warning(
                     "QuBe Sync: connection %s: couldn't queue its %s link check again (%s)",
                     connection.id,
-                    kind,
+                    qb_kind,
                     type(error).__name__,
                 )
                 if 400 <= error.status < 500:
-                    LinkCheck.give_up_if_exhausted(connection, kind)
+                    LinkCheck.give_up_if_exhausted(connection, qb_kind)
             except (OldFileWorkPending,) + tuple(_network_errors()) as error:
                 log.warning(
                     "QuBe Sync: connection %s: couldn't queue its %s link check again (%s)",
                     connection.id,
-                    kind,
+                    qb_kind,
                     type(error).__name__,
                 )
 
@@ -199,14 +199,14 @@ class LinkCheck(Request):
             return True
 
     @staticmethod
-    def give_up_if_exhausted(connection, kind):
+    def give_up_if_exhausted(connection, qb_kind):
         # type: (Any, str) -> bool
         """A kind's stale links are kept as missing and reported once, since the last company
         file change and the kind's last check that answered, MAX_ATTEMPTS of its checks have
         failed (an error, a timeout, a discard, an answer it can't trust, no answer), or
         MAX_ATTEMPTS of its queues were refused for good (LASTING_REFUSALS; 401, 403, 408, 429
         don't count). Returns whether it gave up."""
-        failures, refusals = LinkCheck._recent_failures(connection, kind)
+        failures, refusals = LinkCheck._recent_failures(connection, qb_kind)
         if failures < LinkCheck.MAX_ATTEMPTS and refusals < LinkCheck.MAX_ATTEMPTS:
             return False
         why = "%d failed tries" % LinkCheck.MAX_ATTEMPTS if failures >= LinkCheck.MAX_ATTEMPTS else (
@@ -215,15 +215,15 @@ class LinkCheck(Request):
         log.warning(
             "QuBe Sync: connection %s: gave up on its %s link check after %s; its links are kept as missing",
             connection.id,
-            kind,
+            qb_kind,
             why,
         )
-        LinkCheck.keep_missing(connection, kind)
+        LinkCheck.keep_missing(connection, qb_kind)
         return True
 
     # (failed checks, refused queues) since the kind's last check that answered.
     @staticmethod
-    def _recent_failures(connection, kind):
+    def _recent_failures(connection, qb_kind):
         # type: (Any, str) -> Any
         store = connection._kit_store
         rows = store.filter(
@@ -231,7 +231,7 @@ class LinkCheck(Request):
             order=["-id"],
             limit=4 * LinkCheck.MAX_ATTEMPTS,
             connection_id=connection.id,
-            operation=LinkCheck.for_kind(kind).slug,
+            operation=LinkCheck.for_kind(qb_kind).slug,
         )
         changed_at = store.utc(connection.company_file_changed_at)
         failures = refusals = 0
@@ -250,14 +250,14 @@ class LinkCheck(Request):
         return failures, refusals
 
     @staticmethod
-    def keep_missing(connection, kind):
+    def keep_missing(connection, qb_kind):
         # type: (Any, str) -> None
         """A kind's stale links (one no query can look up, or one given up on): kept as missing,
         and reported like a checked batch."""
         store = connection._kit_store
         with store.atomic():
             rows = store.filter(
-                QUICKBOOKS_RECORD, lock=True, connection_id=connection.id, kind=kind, stale_since__not=None
+                QUICKBOOKS_RECORD, lock=True, connection_id=connection.id, qb_kind=qb_kind, stale_since__not=None
             )
             now = store.now()
             for link in rows:
@@ -265,23 +265,23 @@ class LinkCheck(Request):
                 link.missing_since = now
                 store.save(link, fields=["stale_since", "missing_since"])
         if rows:
-            LinkCheck._report(connection, kind, {"relinked": [], "review": [], "missing": rows})
+            LinkCheck._report(connection, qb_kind, {"relinked": [], "review": [], "missing": rows})
 
     @staticmethod
-    def _report(connection, kind, result):
+    def _report(connection, qb_kind, result):
         # type: (Any, str, Dict[str, List[Any]]) -> None
         found = len(result["relinked"]) + len(result["review"])
         log.info(
             "QuBe Sync: connection %s: %s links checked: %d found (%d to review), %d missing",
             connection.id,
-            kind,
+            qb_kind,
             found,
             len(result["review"]),
             len(result["missing"]),
         )
         stale_left = connection._kit_store.count(QUICKBOOKS_RECORD, connection_id=connection.id, stale_since__not=None)
         settings().connection_events_class()(connection).links_checked(
-            kind=kind,
+            qb_kind=qb_kind,
             found=found,
             relinked=result["relinked"],
             review=result["review"],
@@ -290,20 +290,20 @@ class LinkCheck(Request):
         )
 
     @classmethod
-    def for_kind(cls, kind):
+    def for_kind(cls, qb_kind):
         # type: (Any) -> Any
         """The check for one kind, as its own class (Request keys a request by record and slug)."""
-        kind = str(kind)
-        if not re.match(r"\A[a-z0-9_]+\Z", kind):
-            raise ValueError("QuBe Sync: no kind %r to check" % kind)
-        found = LinkCheck._kinds.get(kind)
+        qb_kind = str(qb_kind)
+        if not re.match(r"\A[a-z0-9_]+\Z", qb_kind):
+            raise ValueError("QuBe Sync: no QuickBooks kind %r to check" % qb_kind)
+        found = LinkCheck._kinds.get(qb_kind)
         if found is None:
             found = type(
-                "LinkCheck(%s)" % kind,
+                "LinkCheck(%s)" % qb_kind,
                 (LinkCheck,),
-                {"kind": kind, "slug": LinkCheck.SLUG_PREFIX + kind, "operation": "%s.query" % kind},
+                {"qb_kind": qb_kind, "slug": LinkCheck.SLUG_PREFIX + qb_kind, "operation": "%s.query" % qb_kind},
             )
-            LinkCheck._kinds[kind] = found
+            LinkCheck._kinds[qb_kind] = found
         return found
 
     @classmethod
@@ -316,8 +316,8 @@ class LinkCheck(Request):
         # type: (Any, Any) -> Any
         """The kind's check on connection (record is the connection too), or None when it's not
         connected, has no stale links of the kind, or the kind has no id to query."""
-        if not cls.kind:
-            raise TypeError("QuBe Sync: queue a kind's check, LinkCheck.for_kind(kind).queue(connection, connection)")
+        if not cls.qb_kind:
+            raise TypeError("QuBe Sync: queue a kind's check, LinkCheck.for_kind(qb_kind).queue(connection, connection)")
         if not (connection.connected() and cls._kind_links_exist(connection)):
             return None
         if cls._id_key() is None:
@@ -327,7 +327,7 @@ class LinkCheck(Request):
     @classmethod
     def _kind_filters(cls, connection):
         # type: (Any) -> Dict[str, Any]
-        return {"connection_id": connection.id, "kind": cls.kind, "stale_since__not": None}
+        return {"connection_id": connection.id, "qb_kind": cls.qb_kind, "stale_since__not": None}
 
     @classmethod
     def _kind_links_exist(cls, connection):
@@ -337,7 +337,7 @@ class LinkCheck(Request):
     @classmethod
     def _id_key(cls):
         # type: () -> Optional[str]
-        return LinkCheck.id_param(cls.kind)
+        return LinkCheck.id_param(cls.qb_kind)
 
     def __init__(self, record, queued_request):
         # type: (Any, Any) -> None
@@ -366,7 +366,7 @@ class LinkCheck(Request):
         if self._settled is None:
             return
         if not (late and all(not v for v in self._settled.values())):
-            LinkCheck._report(self.connection, self.kind, self._settled)
+            LinkCheck._report(self.connection, self.qb_kind, self._settled)
         self._next = True
 
     def done(self):
@@ -394,20 +394,20 @@ class LinkCheck(Request):
         # After the row's lock: a give-up, and the next batch (revive queues one that can't go now).
         connection = self.connection
         if self._failed and not self._from_old_file():
-            LinkCheck.give_up_if_exhausted(connection, self.kind)
+            LinkCheck.give_up_if_exhausted(connection, self.qb_kind)
         if not self._next:
             return
         try:
             type(self).queue(connection, connection)
         except APIError as error:
             log.warning(
-                "QuBe Sync: connection %s: couldn't queue its next %s link check (%s)", connection.id, self.kind, type(error).__name__
+                "QuBe Sync: connection %s: couldn't queue its next %s link check (%s)", connection.id, self.qb_kind, type(error).__name__
             )
             if 400 <= error.status < 500:
-                LinkCheck.give_up_if_exhausted(connection, self.kind)
+                LinkCheck.give_up_if_exhausted(connection, self.qb_kind)
         except (OldFileWorkPending,) + tuple(_network_errors()) as error:
             log.warning(
-                "QuBe Sync: connection %s: couldn't queue its next %s link check (%s)", connection.id, self.kind, type(error).__name__
+                "QuBe Sync: connection %s: couldn't queue its next %s link check (%s)", connection.id, self.qb_kind, type(error).__name__
             )
 
     # None when the answer isn't one it can trust (an error, rows it didn't ask for, an odd
@@ -419,7 +419,7 @@ class LinkCheck(Request):
             log.warning(
                 "QuBe Sync: connection %s: %s link check %s was queued before its company file changed; nothing settled",
                 connection.id,
-                self.kind,
+                self.qb_kind,
                 self.queued_request.id,
             )
             return None
@@ -438,7 +438,7 @@ class LinkCheck(Request):
         for qb_id in asked:
             # Locked, as keep_missing and link do. A link given up on (missing) that this answer
             # finds is found after all.
-            common = {"connection_id": connection.id, "kind": self.kind, "qb_id": qb_id}
+            common = {"connection_id": connection.id, "qb_kind": self.qb_kind, "qb_id": qb_id}
             link = store.first(QUICKBOOKS_RECORD, lock=True, stale_since__not=None, **common) or store.first(
                 QUICKBOOKS_RECORD, lock=True, missing_since__not=None, **common
             )
@@ -471,7 +471,7 @@ class LinkCheck(Request):
             log.warning(
                 "QuBe Sync: connection %s: %s link check answered unexpectedly; nothing settled, its links stay stale",
                 self.connection.id,
-                self.kind,
+                self.qb_kind,
             )
             return None
         return {str(row.get(key)): row for row in data}

@@ -206,7 +206,7 @@ def test_redirect_back_goes_back_with_the_message_for_the_page():
 def test_qube_sync_status_is_a_global_of_the_templates(app, world, account):
     invoice = world.invoice(account)
     connection = world.connection(account)
-    connection.link(invoice, kind="invoice", qb_id="TXN-1")
+    connection.link(invoice, qb_kind="invoice", qb_id="TXN-1")
 
     templates = qube_fastapi.add_templates(Jinja2Templates(directory=os.path.join(HERE, "kit_templates", "empty")))
     shown = templates.env.from_string("{{ qube_sync_status(invoice, 'create_invoice', connection).status }}").render(

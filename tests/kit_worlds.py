@@ -40,7 +40,7 @@ class CreateInvoice(kit.Operation):
         world().write(self.record)
         txn = (event.get("output") or {}).get("record") or {}
         if txn.get("txn_id"):
-            self.connection.link(self.record, kind="invoice", qb_id=txn["txn_id"], name=txn.get("ref_number"))
+            self.connection.link(self.record, qb_kind="invoice", qb_id=txn["txn_id"], name=txn.get("ref_number"))
 
     def failed(self, event):
         CreateInvoice.calls.append(("failed", event.event))
@@ -108,10 +108,10 @@ class ConnectionEvents(kit.ConnectionEvents):
     def company_file_changed(self, event):
         ConnectionEvents.calls.append(("company_file_changed", self.connection.id, self.connection.status))
 
-    def links_checked(self, kind, found, relinked, review, missing, stale_left):
+    def links_checked(self, qb_kind, found, relinked, review, missing, stale_left):
         ConnectionEvents.calls.append((
             "links_checked",
-            kind,
+            qb_kind,
             found,
             [link.qb_id for link in relinked],
             [(entry["record"].id, entry["old_name"], entry["new_name"]) for entry in review],

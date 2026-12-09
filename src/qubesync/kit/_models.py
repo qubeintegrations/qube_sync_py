@@ -93,18 +93,18 @@ def load_json(text):
     return json.loads(text)
 
 
-def family_for(kind):
+def family_for(qb_kind):
     # type: (Any) -> str
     """The list family a kind's ids are unique within: "name" for customers, vendors,
     employees and other names; "item" for "item" and every item_* kind; for anything else (an
     account, a class, a transaction, a kind this version doesn't know) the kind itself. TxnIDs
     are taken as unique per transaction type until QuickBooks shows otherwise."""
-    kind = "" if kind is None else str(kind)
-    if kind in NAME_KINDS:
+    qb_kind = "" if qb_kind is None else str(qb_kind)
+    if qb_kind in NAME_KINDS:
         return "name"
-    if kind == "item" or kind.startswith("item_"):
+    if qb_kind == "item" or qb_kind.startswith("item_"):
         return "item"
-    return kind
+    return qb_kind
 
 
 def _quoted(value):
@@ -318,26 +318,26 @@ class ConnectionMixin(object):
         self._kit_store.save(self, fields=fields)
         return self.qube_id
 
-    def link(self, record, kind, qb_id, edit_sequence=None, name=None):
+    def link(self, record, qb_kind, qb_id, edit_sequence=None, name=None):
         # type: (Any, Any, Any, Optional[str], Optional[str]) -> Any
-        """Keeps record's QuickBooks id for kind ("invoice", "customer", "item_service"...) on
+        """Keeps record's QuickBooks id for qb_kind ("invoice", "customer", "item_service"...) on
         this connection, with its EditSequence and its name (FullName, or RefNumber), and
         returns the row. A record has one id per kind, so linking it again replaces its id. An
         id already linked in that kind's family (family_for) to another of your records moves
         to this one, and that's logged: the same QuickBooks record can stand for one of yours
         at a time. The same record and id linked with another kind of the family (an item
-        converted from service to non-inventory) changes the row's kind.
+        converted from service to non-inventory) changes the row's qb_kind.
 
         Inside holding_links (a handler of a run or request from before the last company file
         change) the row is written stale, for LinkCheck to look up on the file it opens now, and
         it never displaces a current link (then it writes nothing and returns None)."""
-        kind = str(kind)
+        qb_kind = str(qb_kind)
         qb_id = "" if qb_id is None else str(qb_id)
         if not qb_id:
             raise ValueError("QuBe Sync: link needs a qb_id")
         held = self.links_held_reason()
         store = self._kit_store
-        family = family_for(kind)
+        family = family_for(qb_kind)
         key = store.key_for(record)
         attempts = 0
         while True:
@@ -350,7 +350,7 @@ class ConnectionMixin(object):
                         QUICKBOOKS_RECORD,
                         lock=True,
                         connection_id=self.id,
-                        kind=kind,
+                        qb_kind=qb_kind,
                         record_type=key[0],
                         record_id=key[1],
                     )
@@ -358,7 +358,7 @@ class ConnectionMixin(object):
                         log.info(
                             "QuBe Sync: connection %s: kept no %s link for %s, a current link stands: %s",
                             self.id,
-                            kind,
+                            qb_kind,
                             qb_id,
                             held,
                         )
@@ -369,7 +369,7 @@ class ConnectionMixin(object):
                             self.id,
                             key[0],
                             key[1],
-                            kind,
+                            qb_kind,
                             mine.qb_id,
                             qb_id,
                         )
@@ -378,7 +378,7 @@ class ConnectionMixin(object):
                         log.warning(
                             "QuBe Sync: connection %s: %s %s moved from %s %s to %s %s",
                             self.id,
-                            kind,
+                            qb_kind,
                             qb_id,
                             taken.record_type,
                             taken.record_id,
@@ -386,7 +386,7 @@ class ConnectionMixin(object):
                             key[1],
                         )
                     row = taken or mine or store.new(QUICKBOOKS_RECORD, connection_id=self.id)
-                    row.kind = kind
+                    row.qb_kind = qb_kind
                     row.list = family
                     row.qb_id = qb_id
                     row.record_type, row.record_id = key
@@ -441,9 +441,9 @@ class ConnectionMixin(object):
         """Whether to offer "Set up QuickBooks again": QuBe Sync has made it, set up or not."""
         return bool(self.qube_id)
 
-    def qb_id_for(self, record, kind):
+    def qb_id_for(self, record, qb_kind):
         # type: (Any, Any) -> Optional[str]
-        """record's QuickBooks id for kind on this connection, or None: its link of that kind,
+        """record's QuickBooks id for qb_kind on this connection, or None: its link of that kind,
         else, outside the name family, its one link in that kind's family (an item linked as
         item_service, asked for as item or item_non_inventory). In the name family each kind
         is its own QuickBooks record (a customer and a vendor are two names), so a customer's
@@ -452,29 +452,29 @@ class ConnectionMixin(object):
         store = self._kit_store
         type_name, id = store.key_for(record)
         mine = dict(CURRENT_LINK, connection_id=self.id, record_type=type_name, record_id=id)
-        exact = store.first(QUICKBOOKS_RECORD, kind=str(kind), **mine)
-        family = family_for(kind)
+        exact = store.first(QUICKBOOKS_RECORD, qb_kind=str(qb_kind), **mine)
+        family = family_for(qb_kind)
         if exact is not None or family == "name":
             return exact.qb_id if exact is not None else None
 
-        row = self._only_one(dict(mine, list=family), "%s %s's %s" % (type_name, id, kind))
+        row = self._only_one(dict(mine, list=family), "%s %s's %s" % (type_name, id, qb_kind))
         return row.qb_id if row is not None else None
 
-    def find_linked(self, qb_id, kind=None):
+    def find_linked(self, qb_id, qb_kind=None):
         # type: (Any, Optional[str]) -> Any
         """Your record linked to that QuickBooks id, or None."""
-        row = self.quickbooks_record(qb_id, kind=kind)
+        row = self.quickbooks_record(qb_id, qb_kind=qb_kind)
         return row.record if row is not None else None
 
-    def quickbooks_record(self, qb_id, kind=None):
+    def quickbooks_record(self, qb_id, qb_kind=None):
         # type: (Any, Optional[str]) -> Any
-        """The current (not stale) row for that QuickBooks id (with its kind, edit_sequence and
-        name), or None. With a kind, it's looked up in that kind's family; without one, in every
+        """The current (not stale) row for that QuickBooks id (with its qb_kind, edit_sequence and
+        name), or None. With a qb_kind, it's looked up in that kind's family; without one, in every
         family, and an id found in more than one (the same counter value is a customer and an
         account) raises ValueError, so the caller says which kind it means."""
         rows = dict(CURRENT_LINK, connection_id=self.id, qb_id=str(qb_id))
-        if kind is not None:
-            return self._kit_store.first(QUICKBOOKS_RECORD, list=family_for(kind), **rows)
+        if qb_kind is not None:
+            return self._kit_store.first(QUICKBOOKS_RECORD, list=family_for(qb_kind), **rows)
         return self._only_one(rows, "QuickBooks id %s" % qb_id)
 
     def stale_links(self):
@@ -514,10 +514,10 @@ class ConnectionMixin(object):
         from ._link_check import LinkCheck
 
         store = self._kit_store
-        stale_kinds = store.values(QUICKBOOKS_RECORD, "kind", stale_since__not=None, **self._own_links(record))
+        stale_kinds = store.values(QUICKBOOKS_RECORD, "qb_kind", stale_since__not=None, **self._own_links(record))
         if stale_kinds:
             LinkCheck.revive(self, stale_kinds)
-            stale_kinds = store.values(QUICKBOOKS_RECORD, "kind", stale_since__not=None, **self._own_links(record))
+            stale_kinds = store.values(QUICKBOOKS_RECORD, "qb_kind", stale_since__not=None, **self._own_links(record))
         type_name, id = store.key_for(record)
         if stale_kinds:
             raise LinkBeingChecked(
@@ -625,8 +625,8 @@ class ConnectionMixin(object):
         store = self._kit_store
         rows = store.filter(QUICKBOOKS_RECORD, limit=2, **filters)
         if len(rows) > 1:
-            kinds = ", ".join(sorted(row.kind for row in store.filter(QUICKBOOKS_RECORD, **filters)))
-            raise ValueError("QuBe Sync: %s is linked as more than one kind (%s): pass kind=" % (what, kinds))
+            kinds = ", ".join(sorted(row.qb_kind for row in store.filter(QUICKBOOKS_RECORD, **filters)))
+            raise ValueError("QuBe Sync: %s is linked as more than one kind (%s): pass qb_kind=" % (what, kinds))
         return rows[0] if rows else None
 
 
@@ -853,7 +853,7 @@ class RunMixin(object):
 
 
 class QuickbooksRecordMixin(object):
-    """A QuickBooks record your app knows on one connection: its kind ("customer",
+    """A QuickBooks record your app knows on one connection: its qb_kind ("customer",
     "item_service", "invoice"...), its list family (list), its ListID or TxnID (qb_id), its
     EditSequence and its name, and which of your records it stands for, if any. Written
     through Connection.link.
@@ -862,7 +862,7 @@ class QuickbooksRecordMixin(object):
     QuickBooks Enterprise 24.0): customers, vendors, employees and other names share one
     counter, every item type shares another, and each other list (accounts, classes,
     terms...) has its own, while the same counter value turns up in several families. So a row
-    is unique by connection, family and qb_id, and by connection, kind and your record (one
+    is unique by connection, family and qb_id, and by connection, qb_kind and your record (one
     contact can be both a customer and a vendor, as two QuickBooks names).
 
     A row with stale_since is the old company file's, after connection.company_file_changed,

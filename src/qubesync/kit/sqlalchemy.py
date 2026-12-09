@@ -218,7 +218,7 @@ class QuickbooksRecord(QuickbooksRecordMixin, Base):
         Index(
             "index_qube_quickbooks_records_on_record",
             "connection_id",
-            "kind",
+            "qb_kind",
             "record_type",
             "record_id",
             unique=True,
@@ -229,7 +229,7 @@ class QuickbooksRecord(QuickbooksRecordMixin, Base):
 
     id = Column(_ID, primary_key=True)
     connection_id = Column(BigInteger, ForeignKey("qube_connections.id"), nullable=False)
-    kind = Column(String(100), nullable=False)
+    qb_kind = Column(String(100), nullable=False)
     list = Column(String(100), nullable=False)
     qb_id = Column(String(100), nullable=False)
     edit_sequence = Column(String(255))
@@ -247,13 +247,13 @@ class QuickbooksRecord(QuickbooksRecordMixin, Base):
 
     connection = relationship("Connection", back_populates="quickbooks_records")
 
-    @validates("kind")
-    def _family(self, _key, kind):
-        self.list = family_for(kind)
-        return kind
+    @validates("qb_kind")
+    def _family(self, _key, qb_kind):
+        self.list = family_for(qb_kind)
+        return qb_kind
 
     def __repr__(self):
-        return "<QuickbooksRecord %s %s %s>" % (self.id, self.kind, self.qb_id)
+        return "<QuickbooksRecord %s %s %s>" % (self.id, self.qb_kind, self.qb_id)
 
 
 class SyncMark(Base):

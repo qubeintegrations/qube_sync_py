@@ -154,7 +154,7 @@ def test_without_a_secret_key_an_answer_that_cant_go_through_answers_as_text(app
 def test_run_status_html_takes_a_connection(app, world, account):
     invoice = world.invoice(account)
     connection = world.connection(account)
-    connection.link(invoice, kind="invoice", qb_id="TXN-1")
+    connection.link(invoice, qb_kind="invoice", qb_id="TXN-1")
 
     with app[0].app.test_request_context("/"):
         shown = qube_flask.run_status_html(invoice, "create_invoice", connection=connection)
@@ -177,7 +177,7 @@ def test_redirect_back_goes_back_with_the_message_for_the_page(app):
 def test_qube_sync_status_is_a_jinja_global(app, world, account):
     invoice = world.invoice(account)
     connection = world.connection(account)
-    connection.link(invoice, kind="invoice", qb_id="TXN-1")
+    connection.link(invoice, qb_kind="invoice", qb_id="TXN-1")
 
     with app[0].app.test_request_context("/"):
         shown = render_template_string(

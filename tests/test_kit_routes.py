@@ -1271,7 +1271,7 @@ class TestRunStatusTemplate:
         assert "qube-run-status" not in self.page(http, invoice, account)
 
     def test_a_linked_record_with_no_run_is_in_quickbooks_on_its_connection_only(self, http, world, account, invoice, connection):
-        connection.link(invoice, kind="invoice", qb_id="TXN-1")
+        connection.link(invoice, qb_kind="invoice", qb_id="TXN-1")
 
         values = kit.run_status_context(invoice, "create_invoice", lambda run: "", connection=connection)
 
@@ -1441,7 +1441,7 @@ class TestReviewLinks:
         return world.customer(account, name="Riverbend Electric")
 
     def under_review(self, world, connection, record, qb_id="80000024-1760999990"):
-        link = connection.link(record, kind="customer", qb_id=qb_id, name="Riverbend Electric")
+        link = connection.link(record, qb_kind="customer", qb_id=qb_id, name="Riverbend Electric")
         return world.update(link, review_since=world.Run._kit_store.now(), review_name="Riverbend Plumbing")
 
     def shown(self, http, connection, account):
@@ -1463,7 +1463,7 @@ class TestReviewLinks:
         assert (same.find("button").words(), not_same.find("button").words()) == ("Same record", "Not the same")
 
     def test_renders_nothing_with_no_link_under_review(self, http, world, account, connection, customer):
-        connection.link(customer, kind="customer", qb_id="80000024-1760999990", name="Riverbend Electric")
+        connection.link(customer, qb_kind="customer", qb_id="80000024-1760999990", name="Riverbend Electric")
         assert self.shown(http, connection, account) is None
 
     def test_confirms_a_link_current_with_quickbooks_name_and_back_to_the_page(self, http, world, account, connection, customer):
@@ -1474,7 +1474,7 @@ class TestReviewLinks:
         assert (response.status, response.location) == (303, "/account")
         link = world.reload(link)
         assert (link.review_since, link.name, link.missing_since) == (None, "Riverbend Plumbing", None)
-        assert connection.qb_id_for(customer, kind="customer") == "80000024-1760999990"
+        assert connection.qb_id_for(customer, qb_kind="customer") == "80000024-1760999990"
 
     def test_rejects_a_link_kept_as_missing(self, http, world, account, connection, customer):
         link = self.under_review(world, connection, customer)
@@ -1485,7 +1485,7 @@ class TestReviewLinks:
         link = world.reload(link)
         assert (link.review_since, link.name) == (None, "Riverbend Electric")
         assert link.missing_since is not None
-        assert connection.qb_id_for(customer, kind="customer") is None
+        assert connection.qb_id_for(customer, qb_kind="customer") is None
 
     def test_goes_back_unchanged_for_a_link_settled_already(self, http, world, account, connection, customer):
         link = self.under_review(world, connection, customer)
@@ -1499,7 +1499,7 @@ class TestReviewLinks:
 
     @pytest.mark.parametrize("how", ["confirm", "reject"])
     def test_goes_back_unchanged_for_a_current_link(self, http, world, account, connection, customer, how):
-        link = connection.link(customer, kind="customer", qb_id="80000031-1", name="Current")
+        link = connection.link(customer, qb_kind="customer", qb_id="80000031-1", name="Current")
 
         assert self.settle(http, connection, link, how, account).status == 303
 
