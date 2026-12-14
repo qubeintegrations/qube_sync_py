@@ -136,7 +136,7 @@ def test_exports():
     assert qubesync.Client is Client
     assert issubclass(APIError, QubeSyncError)
     assert "Client" in qubesync.__all__ and "APIError" in qubesync.__all__
-    assert qubesync.__version__ == "0.6.0"
+    assert qubesync.__version__ == "0.6.1"
 
 
 @pytest.mark.parametrize("key", [None, "", "   "])
