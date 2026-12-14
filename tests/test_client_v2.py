@@ -170,7 +170,7 @@ def test_basic_auth_and_headers(client, fake):
     expected = "Basic " + base64.b64encode((API_KEY + ":").encode()).decode()
     assert req["headers"]["authorization"] == expected
     assert req["headers"]["accept"] == "application/json"
-    assert req["headers"]["user-agent"] == "qubesync-python/0.6.0"
+    assert req["headers"]["user-agent"] == "qubesync-python/0.6.1"
     assert "content-type" not in req["headers"]
     assert "idempotency-key" not in req["headers"]
 
