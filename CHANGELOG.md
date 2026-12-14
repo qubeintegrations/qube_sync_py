@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Kit: `SyncStatus.offer_start`, whether a record's page offers its start button: `not_sent`,
+  `done`, or a failed or cancelled run of a record that isn't linked, except one refused as
+  `realtime_required` (its status block offers "Try again"). Never while sending, waiting on an
+  answer, or in QuickBooks.
+
 ## [0.6.0] - 2026-12-09
 
 ### Changed

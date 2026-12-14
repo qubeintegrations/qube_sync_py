@@ -75,6 +75,15 @@ class SyncStatus(object):
         return self.status in ("failed", "cancelled") and self.link is None
 
     @property
+    def offer_start(self):
+        # type: () -> bool
+        """Whether the record's page offers its start button. Not for a realtime_required refusal:
+        the run status block offers its own "Try again"."""
+        if self.status in ("not_sent", "done"):
+            return True
+        return self.retry and not (self.run is not None and self.run.realtime_required())
+
+    @property
     def summary_text(self):
         # type: () -> Optional[str]
         if self.status == "not_sent":

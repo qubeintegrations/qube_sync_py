@@ -1369,6 +1369,37 @@ class TestSyncStatus:
         assert kit.SyncStatus.latest(invoice, "create_invoice").status == "failed"
 
 
+START_OFFER_CASES = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures", "start_offer_vectors.json")))["cases"]
+
+
+def arrange_start_offer(world, connection, invoice, case):
+    # Builds the case's rows: an older link when linked, then the latest run for its status.
+    status = case["status"]
+    if case["linked"]:
+        linked(world, connection, invoice, seconds_ago=3600 if status != "in_quickbooks" else 0)
+    if case["realtime_required"]:
+        world.run(invoice, connection, state="realtime_required")
+    elif status in ("sending", "needs_answer"):
+        world.run(invoice, connection, state="awaiting_input" if status == "needs_answer" else "running")
+    elif status == "done":
+        ended(world, world.run(invoice, connection), outcome="completed")
+    elif status == "failed":
+        ended(world, world.run(invoice, connection), state="failed")
+    elif status == "cancelled":
+        ended(world, world.run(invoice, connection), outcome="cancelled")
+
+
+@pytest.mark.parametrize("case", START_OFFER_CASES, ids=[c["name"] for c in START_OFFER_CASES])
+def test_offer_start_follows_the_shared_vectors(world, connection, invoice, case):
+    arrange_start_offer(world, connection, invoice, case)
+
+    status = connection.sync_status(invoice, "create_invoice")
+
+    refused = status.run is not None and status.run.realtime_required()
+    assert (status.status, status.link is not None, refused) == (case["status"], case["linked"], case["realtime_required"])
+    assert status.offer_start is case["offer_start"]
+
+
 class TestSyncStatusScopes:
     @pytest.fixture
     def invoices(self, world, account):

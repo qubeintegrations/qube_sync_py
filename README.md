@@ -1558,10 +1558,20 @@ status.status        # "not_sent", "sending", "needs_answer", "in_quickbooks", "
 status.qb_id         # its QuickBooks id on this connection, when it's linked
 status.error         # a failed run's error
 status.retry         # whether starting again makes sense (failed or cancelled, and not linked)
+status.offer_start   # whether the page offers its start button: not_sent, done, or a retry
+                     # (except a realtime_required refusal, whose status block has its own Try again)
 status.unconfirmed   # a start QuBe Sync hasn't confirmed: run.retry_start()
 status.summary_text  # "In QuickBooks", "Needs your answer", "Couldn't sync", or None
 status.run and status.run.reason_text   # why it failed or was cancelled, a sentence, or None
 status.run, status.link
+```
+
+Show the record's start button from `offer_start`, not from whether it's in QuickBooks, so it's
+hidden while a run is sending or waiting on an answer:
+
+```django
+{% load qubesync %}{% qube_sync_status invoice "create_invoice" connection=connection as sync %}
+{% if sync.offer_start %}<form method="post" action="{% url 'send_invoice' invoice.pk %}">{% csrf_token %}<button>Send to QuickBooks</button></form>{% endif %}
 ```
 
 Per connection, since an invoice can be in one company file and not another.
